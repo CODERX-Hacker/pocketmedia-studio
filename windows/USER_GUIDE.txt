@@ -1,0 +1,16 @@
+PocketMedia Studio — Windows 11 Quick Start Guide
+
+1. First-time setup:
+   Double-click "Install & Launch (Windows 11).bat".
+   It installs Python, FFmpeg, yt-dlp, and Pillow via winget, creates a Desktop shortcut, and launches PocketMedia Studio.
+
+2. Normal launch (like an .exe):
+   Double-click the "PocketMedia Studio" Desktop shortcut or "PocketMedia Studio.vbs".
+
+3. Optional standalone .exe build:
+   Double-click "build_windows.bat" to compile "dist\PocketMedia Studio.exe".
+
+4. Tabs:
+   - From Computer: Add local videos/folders, preview, and convert to YP3 (128x160 AVI), 360p-4K MP4 (30/60 FPS), or MP3/M4A/WAV.
+   - YouTube: Search with All / Artist / Videos / Playlist filters (100+ results with Load More), preview, download, or export playlist ZIPs.
+   - Spotify: Paste a Spotify playlist/album URL to download all songs into a .zip archive, or search with filters.
