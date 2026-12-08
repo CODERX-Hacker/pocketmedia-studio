@@ -36,13 +36,22 @@ enum ExistingFileBehavior: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum VideoTrimMode: String, CaseIterable, Identifiable {
+    case fullVideo = "Full video"
+    case betweenTimes = "From time to time"
+    case fromTimeToEnd = "From time to end"
+    case startToTime = "Start to time"
+
+    var id: String { rawValue }
+}
+
 @MainActor
 @Observable
 final class ConverterViewModel {
     var jobs: [VideoJob] = []
     var ffmpegURL: URL?
     var ffprobeURL: URL?
-    var ytDlpURL: URL?
+    var ytDlpRunner: YtDlpRunner?
     var mainMode: MainMode = .fromComputer {
         didSet {
             guard oldValue != mainMode else { return }
@@ -70,6 +79,11 @@ final class ConverterViewModel {
     var outputMode: OutputDestinationMode = .sameAsSource
     var customOutputFolder: URL?
     var existingFileBehavior: ExistingFileBehavior = .overwrite
+    var trimMode: VideoTrimMode = .fullVideo
+    var trimStartMinute = 0
+    var trimStartSecond = 0
+    var trimEndMinute = 0
+    var trimEndSecond = 30
     var maxConcurrentJobs: Int = 2
     var isConverting: Bool = false
     var selectedLogJob: VideoJob?
@@ -80,6 +94,7 @@ final class ConverterViewModel {
 
     // Format / Resolution / Audio Bitrate / FPS Presets
     var selectedPreset: ConversionPreset = .yp3
+    var selectedYP3Detail: YP3DetailMode = .standard
     var selectedAudioBitrate: AudioBitrate = .k192
     var selectedQuality: VideoQuality = .high
     var selectedRotation: VideoRotation = .none
@@ -116,7 +131,7 @@ final class ConverterViewModel {
     func refreshFFmpegPaths() {
         ffmpegURL = FFmpegService.findExecutable(named: "ffmpeg")
         ffprobeURL = FFmpegService.findExecutable(named: "ffprobe")
-        ytDlpURL = YouTubeService.findYtDlp()
+        ytDlpRunner = YouTubeService.findYtDlp()
     }
 
     var pendingCount: Int {
@@ -284,6 +299,10 @@ final class ConverterViewModel {
             statusMessage = "FFmpeg was not found. Install it with Homebrew or locate it manually."
             return
         }
+        guard let trimBounds = selectedTrimBounds() else {
+            statusMessage = "Enter valid times (seconds 0–59). The end time must be after the start time."
+            return
+        }
 
         if outputMode == .customFolder && customOutputFolder == nil {
             chooseOutputFolder()
@@ -311,6 +330,8 @@ final class ConverterViewModel {
         statusMessage = "Converting \(jobIDsToRun.count) video\(jobIDsToRun.count == 1 ? "" : "s")…"
 
         let concurrency = max(1, min(maxConcurrentJobs, 4))
+        let trimStartSeconds = trimBounds.start
+        let trimEndSeconds = trimBounds.end
 
         batchTask = Task { [weak self] in
             guard let self else { return }
@@ -320,7 +341,12 @@ final class ConverterViewModel {
                 func enqueueNext() {
                     guard !Task.isCancelled, let nextID = iterator.next() else { return }
                     group.addTask {
-                        await self.runSingleJob(id: nextID, ffmpegURL: ffmpegURL)
+                        await self.runSingleJob(
+                            id: nextID,
+                            ffmpegURL: ffmpegURL,
+                            trimStartSeconds: trimStartSeconds,
+                            trimEndSeconds: trimEndSeconds
+                        )
                     }
                 }
 
@@ -358,11 +384,36 @@ final class ConverterViewModel {
         batchTask?.cancel()
     }
 
+    private func selectedTrimBounds() -> (start: Double?, end: Double?)? {
+        let start = Double(trimStartMinute * 60 + trimStartSecond)
+        let end = Double(trimEndMinute * 60 + trimEndSecond)
+        let validStart = trimStartMinute >= 0 && (0..<60).contains(trimStartSecond)
+        let validEnd = trimEndMinute >= 0 && (0..<60).contains(trimEndSecond)
+        switch trimMode {
+        case .fullVideo:
+            return (nil, nil)
+        case .betweenTimes:
+            guard validStart, validEnd, end > start else { return nil }
+            return (start, end)
+        case .fromTimeToEnd:
+            guard validStart else { return nil }
+            return (start, nil)
+        case .startToTime:
+            guard validEnd, end > 0 else { return nil }
+            return (0, end)
+        }
+    }
+
     func revealInFinder(_ url: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
-    private func runSingleJob(id: UUID, ffmpegURL: URL) async {
+    private func runSingleJob(
+        id: UUID,
+        ffmpegURL: URL,
+        trimStartSeconds: Double?,
+        trimEndSeconds: Double?
+    ) async {
         guard let job = jobs.first(where: { $0.id == id }) else { return }
 
         let targetURL = resolveOutputURL(for: job)
@@ -387,10 +438,17 @@ final class ConverterViewModel {
                 jobs[idx].durationSeconds = duration
             }
         }
+        if let duration, let trimStartSeconds, trimStartSeconds >= duration {
+            if let idx = jobs.firstIndex(where: { $0.id == id }) {
+                jobs[idx].status = .failed(message: "Trim start is past the end of this video.")
+            }
+            return
+        }
 
         let preset = selectedPreset
         let bitrate = selectedAudioBitrate
         let quality = selectedQuality
+        let yp3Detail = selectedYP3Detail
         let rotation = selectedRotation
         let frameRate = selectedFrameRate
 
@@ -402,8 +460,11 @@ final class ConverterViewModel {
                 preset: preset,
                 audioBitrate: bitrate,
                 quality: quality,
+                yp3Detail: yp3Detail,
                 rotation: rotation,
                 frameRate: frameRate,
+                trimStartSeconds: trimStartSeconds,
+                trimEndSeconds: trimEndSeconds,
                 durationSeconds: duration,
                 overwrite: existingFileBehavior == .overwrite || existingFileBehavior == .rename,
                 onProgress: { [weak self] progress in
@@ -448,7 +509,8 @@ final class ConverterViewModel {
         case .customFolder:
             customOutputFolder ?? job.inputURL.deletingLastPathComponent()
         }
-        return directory.appendingPathComponent(selectedPreset.outputFileName(forBaseName: job.baseName))
+        let clipSuffix = trimMode == .fullVideo ? "" : "_clip"
+        return directory.appendingPathComponent(selectedPreset.outputFileName(forBaseName: job.baseName + clipSuffix))
     }
 
     private func resolveOutputURL(for job: VideoJob) -> URL {
@@ -463,7 +525,7 @@ final class ConverterViewModel {
         }
 
         let folder = baseURL.deletingLastPathComponent()
-        let stem = "\(job.baseName)\(selectedPreset.fileSuffix)"
+        let stem = baseURL.deletingPathExtension().lastPathComponent
         let ext = selectedPreset.fileExtension
         var counter = 2
         while true {
@@ -535,22 +597,22 @@ final class ConverterViewModel {
         loadedPlaylistTitle = nil
         completedPlaylistZipURL = nil
 
-        let ytURL = ytDlpURL
+        let ytURL = ytDlpRunner
         let source = onlineSource
         let filter = searchFilter
 
         Task { [weak self] in
             guard let self else { return }
             do {
-                if SpotifyService.isSpotifyURL(query) {
-                    let playlist = try await SpotifyService.fetchPlaylistOrAlbum(urlOrURI: query)
+                if source == .spotify {
+                    let playlist = try await SpotifyService.fetchPlaylist(urlOrURI: query)
                     self.mainMode = .spotify
                     self.onlineSource = .spotify
                     self.loadedPlaylistTitle = playlist.title
                     self.youtubeResults = playlist.items
                 } else if YouTubeService.isYouTubePlaylistURL(query) {
                     guard let ytURL else { throw YouTubeError.ytDlpNotFound }
-                    let playlist = try await YouTubeService.fetchPlaylist(ytDlpURL: ytURL, playlistURL: query)
+                    let playlist = try await YouTubeService.fetchPlaylist(ytDlpRunner: ytURL, playlistURL: query)
                     self.mainMode = .youtube
                     self.onlineSource = .youtube
                     self.loadedPlaylistTitle = playlist.title
@@ -560,7 +622,7 @@ final class ConverterViewModel {
                     case .youtube:
                         guard let ytURL else { throw YouTubeError.ytDlpNotFound }
                         let results = try await YouTubeService.search(
-                            ytDlpURL: ytURL,
+                            ytDlpRunner: ytURL,
                             query: query,
                             filter: filter,
                             start: 1,
@@ -572,13 +634,7 @@ final class ConverterViewModel {
                             self.youtubeErrorMessage = "No YouTube results found for \"\(query)\"."
                         }
                     case .spotify:
-                        let response = try await SpotifyService.searchTracks(query: query, filter: filter, ytDlpURL: ytURL)
-                        self.youtubeResults = response.items
-                        self.youtubeInfoNotice = response.notice
-                        self.canLoadMoreResults = !response.items.isEmpty
-                        if response.items.isEmpty && response.notice == nil {
-                            self.youtubeErrorMessage = "No results found for \"\(query)\"."
-                        }
+                        self.youtubeErrorMessage = "Paste a Spotify playlist link to load its tracks."
                     }
                 }
             } catch {
@@ -590,34 +646,23 @@ final class ConverterViewModel {
 
     func loadMoreSearchResults() {
         let query = youtubeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty, !isLoadingMoreResults, let ytDlpURL else { return }
+        guard !query.isEmpty, !isLoadingMoreResults, let ytDlpRunner else { return }
 
         isLoadingMoreResults = true
         let nextStart = searchCurrentEnd + 1
         let nextEnd = searchCurrentEnd + 100
         let filter = searchFilter
-        let source = onlineSource
-
         Task { [weak self] in
             guard let self else { return }
             do {
                 let more: [YouTubeSearchResult]
-                if source == .spotify {
-                    more = try await SpotifyService.searchTracks(
-                        query: query,
-                        filter: filter,
-                        ytDlpURL: ytDlpURL,
-                        index: self.youtubeResults.count
-                    ).items
-                } else {
-                    more = try await YouTubeService.search(
-                        ytDlpURL: ytDlpURL,
-                        query: query,
-                        filter: filter,
-                        start: nextStart,
-                        end: nextEnd
-                    )
-                }
+                more = try await YouTubeService.search(
+                    ytDlpRunner: ytDlpRunner,
+                    query: query,
+                    filter: filter,
+                    start: nextStart,
+                    end: nextEnd
+                )
                 let existingIDs = Set(self.youtubeResults.map(\.id))
                 let uniqueNew = more.filter { !existingIDs.contains($0.id) }
                 self.youtubeResults.append(contentsOf: uniqueNew)
@@ -636,21 +681,14 @@ final class ConverterViewModel {
         youtubeInfoNotice = nil
         completedPlaylistZipURL = nil
 
-        let ytURL = ytDlpURL
+        let ytURL = ytDlpRunner
         Task { [weak self] in
             guard let self else { return }
             do {
-                let targetURL = result.webpageURL.absoluteString
-                if SpotifyService.isSpotifyURL(targetURL) || SpotifyService.isDeezerPlaylistURL(targetURL) {
-                    let playlist = try await SpotifyService.fetchPlaylistOrAlbum(urlOrURI: targetURL)
-                    self.loadedPlaylistTitle = playlist.title
-                    self.youtubeResults = playlist.items
-                } else {
-                    guard let ytURL else { throw YouTubeError.ytDlpNotFound }
-                    let playlist = try await YouTubeService.fetchPlaylist(ytDlpURL: ytURL, playlistURL: result.webpageURL.absoluteString)
-                    self.loadedPlaylistTitle = playlist.title == "YouTube Playlist" ? result.title : playlist.title
-                    self.youtubeResults = playlist.items
-                }
+                guard let ytURL else { throw YouTubeError.ytDlpNotFound }
+                let playlist = try await YouTubeService.fetchPlaylist(ytDlpRunner: ytURL, playlistURL: result.webpageURL.absoluteString)
+                self.loadedPlaylistTitle = playlist.title == "YouTube Playlist" ? result.title : playlist.title
+                self.youtubeResults = playlist.items
             } catch {
                 self.youtubeErrorMessage = error.localizedDescription
             }
@@ -661,7 +699,7 @@ final class ConverterViewModel {
     func downloadLoadedPlaylistAsZip() {
         guard !isDownloadingPlaylistZip else { return }
         guard !youtubeResults.isEmpty else { return }
-        guard let ytDlpURL else {
+        guard let ytDlpRunner else {
             youtubeErrorMessage = "yt-dlp not found."
             return
         }
@@ -678,6 +716,7 @@ final class ConverterViewModel {
         let preset = selectedPreset
         let bitrate = selectedAudioBitrate
         let quality = selectedQuality
+        let yp3Detail = selectedYP3Detail
         let rotation = selectedRotation
         let frameRate = selectedFrameRate
         let outputFolder = youtubeOutputFolder
@@ -707,9 +746,9 @@ final class ConverterViewModel {
                     self.playlistZipProgress = Double(index) / Double(items.count)
 
                     do {
-                        let targetURL = try await YouTubeService.resolvePlayableURL(ytDlpURL: ytDlpURL, result: item)
+                        let targetURL = try await YouTubeService.resolvePlayableURL(ytDlpRunner: ytDlpRunner, result: item)
                         let rawFile = try await YouTubeService.downloadTempVideo(
-                            ytDlpURL: ytDlpURL,
+                            ytDlpRunner: ytDlpRunner,
                             ffmpegURL: ffmpegURL,
                             videoURL: targetURL,
                             tempDirectory: tempDownloadDir,
@@ -732,6 +771,7 @@ final class ConverterViewModel {
                             preset: preset,
                             audioBitrate: bitrate,
                             quality: quality,
+                            yp3Detail: yp3Detail,
                             rotation: rotation,
                             frameRate: frameRate,
                             durationSeconds: duration,
@@ -799,7 +839,7 @@ final class ConverterViewModel {
         bitrate: AudioBitrate,
         frameRate: VideoFrameRate
     ) {
-        guard ytDlpURL != nil else {
+        guard ytDlpRunner != nil else {
             updateYouTubeState(for: result.id, state: .failed(message: "yt-dlp not found."))
             return
         }
@@ -887,11 +927,12 @@ final class ConverterViewModel {
     }
 
     private func startYouTubeJob(_ job: YouTubeDownloadJob) {
-        guard let ytDlpURL, let ffmpegURL else { return }
+        guard let ytDlpRunner, let ffmpegURL else { return }
         let result = job.result
         let preset = job.preset
         let bitrate = job.audioBitrate
         let quality = self.selectedQuality
+        let yp3Detail = self.selectedYP3Detail
         let rotation = self.selectedRotation
         let frameRate = job.frameRate
         let outputFolder = self.youtubeOutputFolder
@@ -905,9 +946,9 @@ final class ConverterViewModel {
             var tempFile: URL?
 
             do {
-                let targetURL = try await YouTubeService.resolvePlayableURL(ytDlpURL: ytDlpURL, result: result)
+                let targetURL = try await YouTubeService.resolvePlayableURL(ytDlpRunner: ytDlpRunner, result: result)
                 let downloadedURL = try await YouTubeService.downloadTempVideo(
-                    ytDlpURL: ytDlpURL,
+                    ytDlpRunner: ytDlpRunner,
                     ffmpegURL: ffmpegURL,
                     videoURL: targetURL,
                     tempDirectory: tempDir,
@@ -939,6 +980,7 @@ final class ConverterViewModel {
                     preset: preset,
                     audioBitrate: bitrate,
                     quality: quality,
+                    yp3Detail: yp3Detail,
                     rotation: rotation,
                     frameRate: frameRate,
                     durationSeconds: duration,
@@ -973,7 +1015,7 @@ final class ConverterViewModel {
             self.previewItem = PreviewItem(title: result.title, url: directPreview)
             return
         }
-        guard let ytDlpURL else {
+        guard let ytDlpRunner else {
             youtubeErrorMessage = "yt-dlp not found."
             return
         }
@@ -984,9 +1026,9 @@ final class ConverterViewModel {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let playableURL = try await YouTubeService.resolvePlayableURL(ytDlpURL: ytDlpURL, result: result)
+                let playableURL = try await YouTubeService.resolvePlayableURL(ytDlpRunner: ytDlpRunner, result: result)
                 let streamURL = try await YouTubeService.resolveStreamURL(
-                    ytDlpURL: ytDlpURL,
+                    ytDlpRunner: ytDlpRunner,
                     ffmpegURL: ffURL,
                     videoURL: playableURL,
                     videoID: result.id

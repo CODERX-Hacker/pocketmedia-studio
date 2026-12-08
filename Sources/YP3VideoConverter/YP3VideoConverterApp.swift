@@ -35,7 +35,7 @@ struct YP3VideoConverterApp: App {
                     appDelegate.viewModel = viewModel
                 }
         }
-        .defaultSize(width: 860, height: 580)
+        .defaultSize(width: 1280, height: 820)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Add Videos…") {

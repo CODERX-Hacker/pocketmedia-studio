@@ -96,6 +96,13 @@ enum VideoQuality: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum YP3DetailMode: String, CaseIterable, Identifiable, Sendable {
+    case standard = "Standard"
+    case enhanced = "Enhanced Detail"
+
+    var id: String { rawValue }
+}
+
 enum VideoRotation: String, CaseIterable, Identifiable, Sendable {
     case none = "No Rotation"
     case cw90 = "90° CW"

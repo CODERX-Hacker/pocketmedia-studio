@@ -61,6 +61,15 @@ struct PlaylistFetchResult: Sendable {
     let items: [YouTubeSearchResult]
 }
 
+struct YtDlpRunner: Sendable {
+    let executableURL: URL
+    let prefixArguments: [String]
+
+    func arguments(_ arguments: [String]) -> [String] {
+        prefixArguments + arguments
+    }
+}
+
 enum YouTubeDownloadState: Equatable, Sendable {
     case idle
     case queued
@@ -101,26 +110,47 @@ enum YouTubeError: LocalizedError, Sendable {
 }
 
 struct YouTubeService: Sendable {
-    static func findYtDlp() -> URL? {
+    static func findYtDlp() -> YtDlpRunner? {
         if let standard = FFmpegService.findExecutable(named: "yt-dlp") {
-            return standard
+            return YtDlpRunner(executableURL: standard, prefixArguments: [])
         }
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser.path
         let localBin = "\(home)/.local/bin/yt-dlp"
         if fm.isExecutableFile(atPath: localBin) {
-            return URL(fileURLWithPath: localBin)
+            return YtDlpRunner(executableURL: URL(fileURLWithPath: localBin), prefixArguments: [])
         }
         let pyRoot = "\(home)/Library/Python"
         if let versions = try? fm.contentsOfDirectory(atPath: pyRoot) {
             for version in versions.sorted().reversed() {
                 let candidate = "\(pyRoot)/\(version)/bin/yt-dlp"
                 if fm.isExecutableFile(atPath: candidate) {
-                    return URL(fileURLWithPath: candidate)
+                    return YtDlpRunner(executableURL: URL(fileURLWithPath: candidate), prefixArguments: [])
                 }
             }
         }
+        if let python = FFmpegService.findExecutable(named: "python3"),
+           canRunYtDlpModule(with: python) {
+            return YtDlpRunner(executableURL: python, prefixArguments: ["-m", "yt_dlp"])
+        }
         return nil
+    }
+
+    private static func canRunYtDlpModule(with python: URL) -> Bool {
+        let process = Process()
+        process.executableURL = python
+        process.arguments = ["-m", "yt_dlp", "--version"]
+        process.environment = enrichedEnvironment()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        } catch {
+            return false
+        }
     }
 
     static func enrichedEnvironment() -> [String: String] {
@@ -147,7 +177,7 @@ struct YouTubeService: Sendable {
     }
 
     static func search(
-        ytDlpURL: URL,
+        ytDlpRunner: YtDlpRunner,
         query: String,
         filter: SearchFilter = .all,
         start: Int = 1,
@@ -157,7 +187,7 @@ struct YouTubeService: Sendable {
         guard !trimmed.isEmpty else { return [] }
 
         if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
-            return try await runFlatDump(ytDlpURL: ytDlpURL, target: trimmed).items
+            return try await runFlatDump(ytDlpRunner: ytDlpRunner, target: trimmed).items
         }
 
         let searchText = filter == .artist ? "\(trimmed) songs" : trimmed
@@ -174,28 +204,28 @@ struct YouTubeService: Sendable {
         }
 
         return try await runFlatDump(
-            ytDlpURL: ytDlpURL,
+            ytDlpRunner: ytDlpRunner,
             target: searchURL,
             playlistStart: start,
             playlistEnd: end
         ).items
     }
 
-    static func fetchPlaylist(ytDlpURL: URL, playlistURL: String) async throws -> PlaylistFetchResult {
-        try await runFlatDump(ytDlpURL: ytDlpURL, target: playlistURL.trimmingCharacters(in: .whitespacesAndNewlines))
+    static func fetchPlaylist(ytDlpRunner: YtDlpRunner, playlistURL: String) async throws -> PlaylistFetchResult {
+        try await runFlatDump(ytDlpRunner: ytDlpRunner, target: playlistURL.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private static func runFlatDump(
-        ytDlpURL: URL,
+        ytDlpRunner: YtDlpRunner,
         target: String,
         playlistStart: Int? = nil,
         playlistEnd: Int? = nil
     ) async throws -> PlaylistFetchResult {
         try await Task.detached(priority: .userInitiated) {
             let process = Process()
-            process.executableURL = ytDlpURL
+            process.executableURL = ytDlpRunner.executableURL
             process.environment = enrichedEnvironment()
-            var args = [
+            var args = ytDlpRunner.arguments([
                 target,
                 "--proxy", "",
                 "--dump-json",
@@ -203,7 +233,7 @@ struct YouTubeService: Sendable {
                 "--no-warnings",
                 "--no-color",
                 "--ignore-errors"
-            ]
+            ])
             if let playlistStart {
                 args.append(contentsOf: ["--playlist-start", "\(playlistStart)"])
             }
@@ -294,9 +324,9 @@ struct YouTubeService: Sendable {
         }.value
     }
 
-    static func resolvePlayableURL(ytDlpURL: URL, result: YouTubeSearchResult) async throws -> URL {
+    static func resolvePlayableURL(ytDlpRunner: YtDlpRunner, result: YouTubeSearchResult) async throws -> URL {
         if let query = result.searchFallbackQuery {
-            let found = try await search(ytDlpURL: ytDlpURL, query: query, start: 1, end: 1)
+            let found = try await search(ytDlpRunner: ytDlpRunner, query: query, start: 1, end: 1)
             if let first = found.first {
                 return first.webpageURL
             }
@@ -305,7 +335,7 @@ struct YouTubeService: Sendable {
     }
 
     static func downloadTempVideo(
-        ytDlpURL: URL,
+        ytDlpRunner: YtDlpRunner,
         ffmpegURL: URL,
         videoURL: URL,
         tempDirectory: URL,
@@ -325,13 +355,13 @@ struct YouTubeService: Sendable {
                     }
 
                     let process = Process()
-                    process.executableURL = ytDlpURL
+                    process.executableURL = ytDlpRunner.executableURL
                     process.environment = enrichedEnvironment()
                     var args = [
                         "--proxy", "",
                         "--no-warnings",
                         "--no-color",
-                        "-f", "bv*[vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b",
+                        "-f", "bv*[vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[ext=avc1]+ba/bv*[ext=mp4]+ba/bv*+ba/b",
                         "--merge-output-format", "mp4",
                         "--ffmpeg-location", ffmpegURL.deletingLastPathComponent().path,
                         "--newline",
@@ -339,6 +369,7 @@ struct YouTubeService: Sendable {
                         "-o", outputTemplate,
                         videoURL.absoluteString
                     ]
+                    args = ytDlpRunner.arguments(args)
                     args.append(contentsOf: jsRuntimeArgs())
                     process.arguments = args
 
@@ -433,13 +464,13 @@ struct YouTubeService: Sendable {
         return nil
     }
 
-    static func resolveStreamURL(ytDlpURL: URL, ffmpegURL: URL?, videoURL: URL, videoID: String) async throws -> URL {
+    static func resolveStreamURL(ytDlpRunner: YtDlpRunner, ffmpegURL: URL?, videoURL: URL, videoID: String) async throws -> URL {
         // 1. Try direct single-file stream URL first (instant playback)
         let directURL: URL? = try? await Task.detached(priority: .userInitiated) {
             let process = Process()
-            process.executableURL = ytDlpURL
+            process.executableURL = ytDlpRunner.executableURL
             process.environment = enrichedEnvironment()
-            var args = [
+            var args = ytDlpRunner.arguments([
                 "--proxy", "",
                 "--no-warnings",
                 "--no-color",
@@ -447,7 +478,7 @@ struct YouTubeService: Sendable {
                 "--no-playlist",
                 "-g",
                 videoURL.absoluteString
-            ]
+            ])
             args.append(contentsOf: jsRuntimeArgs())
             process.arguments = args
 
@@ -486,7 +517,7 @@ struct YouTubeService: Sendable {
             return cachedMP4
         }
         return try await downloadTempVideo(
-            ytDlpURL: ytDlpURL,
+            ytDlpRunner: ytDlpRunner,
             ffmpegURL: ffmpegURL,
             videoURL: videoURL,
             tempDirectory: previewDir,

@@ -114,29 +114,42 @@ struct FFmpegService: Sendable {
         preset: ConversionPreset = .yp3,
         audioBitrate: AudioBitrate = .k192,
         quality: VideoQuality = .high,
+        yp3Detail: YP3DetailMode = .standard,
         rotation: VideoRotation = .none,
         frameRate: VideoFrameRate = .original,
+        trimStartSeconds: Double? = nil,
+        trimEndSeconds: Double? = nil,
         overwrite: Bool
     ) -> [String] {
-        var args: [String] = [
-            overwrite ? "-y" : "-n",
-            "-i", inputURL.path
-        ]
+        var args: [String] = [overwrite ? "-y" : "-n"]
+        if let trimStartSeconds, trimStartSeconds > 0 {
+            args += ["-ss", String(format: "%.3f", trimStartSeconds)]
+        }
+        args += ["-i", inputURL.path]
+        if let trimEndSeconds {
+            let duration = max(0, trimEndSeconds - (trimStartSeconds ?? 0))
+            args += ["-t", String(format: "%.3f", duration)]
+        }
 
         switch preset {
         case .yp3:
+            let filter = yp3Detail == .enhanced
+                ? "transpose=1,scale=128:160:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=5:5:0.5:3:3:0.25"
+                : "transpose=1"
             args.append(contentsOf: [
-                "-vf", "transpose=1",
+                "-vf", filter,
                 "-sws_flags", "lanczos+accurate_rnd+full_chroma_int",
                 "-vcodec", "mjpeg",
                 "-q:v", "1",
                 "-qmin", "1",
                 "-qmax", "1",
-                "-s", "128x160",
                 "-r", "20",
                 "-acodec", "pcm_s16le",
                 "-ar", "22050"
             ])
+            if yp3Detail == .standard {
+                args += ["-s", "128x160"]
+            }
         case .p360, .p480, .p720, .p1080, .p2160, .originalMP4:
             var filters: [String] = []
             if let rot = rotation.vfFilter {
@@ -238,8 +251,11 @@ struct FFmpegService: Sendable {
         preset: ConversionPreset = .yp3,
         audioBitrate: AudioBitrate = .k192,
         quality: VideoQuality = .high,
+        yp3Detail: YP3DetailMode = .standard,
         rotation: VideoRotation = .none,
         frameRate: VideoFrameRate = .original,
+        trimStartSeconds: Double? = nil,
+        trimEndSeconds: Double? = nil,
         durationSeconds: Double?,
         overwrite: Bool,
         onProgress: @escaping @Sendable (Double) -> Void,
@@ -266,8 +282,11 @@ struct FFmpegService: Sendable {
                         preset: preset,
                         audioBitrate: audioBitrate,
                         quality: quality,
+                        yp3Detail: yp3Detail,
                         rotation: rotation,
                         frameRate: frameRate,
+                        trimStartSeconds: trimStartSeconds,
+                        trimEndSeconds: trimEndSeconds,
                         overwrite: overwrite
                     )
                     // Insert progress flags right before output path
@@ -292,9 +311,18 @@ struct FFmpegService: Sendable {
                         }
                         let lines = stdoutBuffer.append(data)
                         for line in lines {
-                            if let durationSeconds, durationSeconds > 0,
+                            let clipDuration: Double? = {
+                                guard let durationSeconds else {
+                                    guard let trimEndSeconds else { return nil }
+                                    return max(0, trimEndSeconds - (trimStartSeconds ?? 0))
+                                }
+                                let start = trimStartSeconds ?? 0
+                                let end = min(trimEndSeconds ?? durationSeconds, durationSeconds)
+                                return max(0, end - start)
+                            }()
+                            if let clipDuration, clipDuration > 0,
                                let seconds = parseProgressSeconds(from: line) {
-                                let ratio = min(max(seconds / durationSeconds, 0.0), 0.99)
+                                let ratio = min(max(seconds / clipDuration, 0.0), 0.99)
                                 onProgress(ratio)
                             } else if line == "progress=end" {
                                 onProgress(1.0)

@@ -10,6 +10,7 @@ import threading
 import tkinter as tk
 import urllib.parse
 import urllib.request
+import webbrowser
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -43,6 +44,7 @@ PRESETS = [
 BITRATES = ["96k", "128k", "192k", "256k", "320k"]
 FPS_OPTIONS = ["Original FPS", "30 FPS", "60 FPS"]
 FILTER_OPTIONS = ["All", "Artist", "Videos", "Playlist"]
+TRIM_MODES = ["Full video", "From time to time", "From time to end", "Start to time"]
 
 
 def sanitize_filename(name: str, fallback: str = "media") -> str:
@@ -83,21 +85,33 @@ def build_ffmpeg_args(
     preset: str,
     bitrate: str,
     fps: str = "Original FPS",
+    trim_start: float | None = None,
+    trim_end: float | None = None,
+    yp3_detail: str = "Standard",
 ) -> list[str]:
-    args = [ffmpeg_bin, "-y", "-i", input_path]
+    args = [ffmpeg_bin, "-y"]
+    if trim_start is not None and trim_start > 0:
+        args += ["-ss", f"{trim_start:.3f}"]
+    args += ["-i", input_path]
+    if trim_end is not None:
+        args += ["-t", f"{max(0.0, trim_end - (trim_start or 0.0)):.3f}"]
     if preset == "YP3 (128x160 AVI)":
+        vf = "transpose=1"
+        if yp3_detail == "Enhanced Detail":
+            vf += ",scale=128:160:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=5:5:0.5:3:3:0.25"
         args += [
-            "-vf", "transpose=1",
+            "-vf", vf,
             "-sws_flags", "lanczos+accurate_rnd+full_chroma_int",
             "-vcodec", "mjpeg",
             "-q:v", "1",
             "-qmin", "1",
             "-qmax", "1",
-            "-s", "128x160",
             "-r", "20",
             "-acodec", "pcm_s16le",
             "-ar", "22050",
         ]
+        if yp3_detail == "Standard":
+            args += ["-s", "128x160"]
     elif preset == "Audio Only (MP3)":
         args += ["-vn", "-c:a", "libmp3lame", "-b:a", bitrate]
     elif preset == "Audio Only (M4A/AAC)":
@@ -141,19 +155,27 @@ def subprocess_flags() -> int:
 class PocketMediaStudioApp:
     def __init__(self, root: tk.Tk):
         self.root = root
+        self.root.withdraw()
         self.root.title("PocketMedia Studio")
-        self.root.geometry("1180x740")
-        self.root.minsize(960, 620)
+        self.root.geometry("1380x860")
+        self.root.minsize(1120, 720)
         self._apply_window_icon()
+        self._apply_visual_theme()
 
         self.ffmpeg_bin = find_bin("ffmpeg")
         self.ffplay_bin = find_bin("ffplay")
         self.ytdlp_bin = find_bin("yt-dlp")
 
         self.preset_var = tk.StringVar(value=PRESETS[0])
+        self.yp3_detail_var = tk.StringVar(value="Standard")
         self.bitrate_var = tk.StringVar(value="192k")
         self.fps_var = tk.StringVar(value=FPS_OPTIONS[0])
         self.output_dir_var = tk.StringVar(value=str(Path.home() / "Downloads" / "PocketMedia"))
+        self.trim_mode_var = tk.StringVar(value=TRIM_MODES[0])
+        self.trim_start_min_var = tk.StringVar(value="0")
+        self.trim_start_sec_var = tk.StringVar(value="0")
+        self.trim_end_min_var = tk.StringVar(value="0")
+        self.trim_end_sec_var = tk.StringVar(value="30")
 
         self.local_files: list[Path] = []
         self.thumb_cache: dict[str, object] = {}
@@ -173,7 +195,9 @@ class PocketMediaStudioApp:
         self.sp_end = 100
 
         self._build_ui()
-        self.root.after(250, self._maybe_show_startup_guide)
+        self._show_loading_screen()
+        self.root.after(950, self._finish_loading_screen)
+        self.root.after(1200, self._maybe_show_startup_guide)
 
     def _resource_path(self, name: str) -> Path:
         base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -190,6 +214,80 @@ class PocketMediaStudioApp:
                 self.root.iconphoto(True, self._tk_logo)
         except Exception:
             pass
+
+    def _apply_visual_theme(self):
+        """Apply a clean, consistent Windows theme with clear selection states."""
+        palette = {
+            "window": "#F4F7FB",
+            "surface": "#FFFFFF",
+            "text": "#172033",
+            "muted": "#65738A",
+            "accent": "#3157D5",
+            "accent_hover": "#2647B8",
+            "border": "#D9E1EE",
+            "selected": "#E4ECFF",
+        }
+        self.root.configure(bg=palette["window"])
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure("TFrame", background=palette["window"])
+        style.configure("Card.TFrame", background=palette["surface"])
+        style.configure("TLabel", background=palette["window"], foreground=palette["text"], font=("Segoe UI", 9))
+        style.configure("Muted.TLabel", background=palette["window"], foreground=palette["muted"])
+        style.configure("Title.TLabel", background=palette["window"], foreground=palette["text"], font=("Segoe UI", 17, "bold"))
+        style.configure("TLabelframe", background=palette["window"], bordercolor=palette["border"])
+        style.configure("TLabelframe.Label", background=palette["window"], foreground=palette["muted"], font=("Segoe UI", 9, "bold"))
+        style.configure("TButton", font=("Segoe UI", 9), padding=(10, 6))
+        style.map("TButton", background=[("active", palette["selected"])], foreground=[("disabled", "#9AA5B5")])
+        style.configure("Accent.TButton", background=palette["accent"], foreground="#FFFFFF", font=("Segoe UI", 9, "bold"), padding=(12, 7), borderwidth=0)
+        style.map("Accent.TButton", background=[("disabled", "#AAB7DB"), ("active", palette["accent_hover"]), ("!disabled", palette["accent"])], foreground=[("!disabled", "#FFFFFF")])
+        style.configure("TNotebook", background=palette["window"], borderwidth=0)
+        style.configure("TNotebook.Tab", background="#E9EEF6", foreground=palette["muted"], padding=(16, 9), font=("Segoe UI", 9, "bold"))
+        style.map("TNotebook.Tab", background=[("selected", palette["surface"]), ("active", palette["selected"])], foreground=[("selected", palette["accent"])])
+        style.configure("Treeview", background=palette["surface"], fieldbackground=palette["surface"], foreground=palette["text"], rowheight=30, bordercolor=palette["border"], borderwidth=1, font=("Segoe UI", 9))
+        style.map("Treeview", background=[("selected", palette["selected"])], foreground=[("selected", palette["text"])])
+        style.configure("Treeview.Heading", background="#EDF2F8", foreground=palette["muted"], font=("Segoe UI", 9, "bold"), padding=(8, 7), relief="flat")
+        style.map("Treeview.Heading", background=[("active", palette["selected"])])
+
+    def _show_loading_screen(self):
+        self._splash = tk.Toplevel(self.root)
+        self._splash.overrideredirect(True)
+        self._splash.configure(bg="#10182B")
+        width, height = 480, 360
+        x = max(0, (self._splash.winfo_screenwidth() - width) // 2)
+        y = max(0, (self._splash.winfo_screenheight() - height) // 2)
+        self._splash.geometry(f"{width}x{height}+{x}+{y}")
+
+        content = tk.Frame(self._splash, bg="#10182B", padx=36, pady=30)
+        content.pack(fill=tk.BOTH, expand=True)
+        if HAS_PIL:
+            try:
+                logo = Image.open(self._resource_path("logo.png")).convert("RGBA")
+                logo.thumbnail((132, 132), Image.Resampling.LANCZOS)
+                self._splash_logo = ImageTk.PhotoImage(logo)
+                tk.Label(content, image=self._splash_logo, bg="#10182B", borderwidth=0).pack(pady=(0, 16))
+            except Exception:
+                pass
+        tk.Label(content, text="PocketMedia Studio", bg="#10182B", fg="#FFFFFF", font=("Segoe UI", 20, "bold")).pack()
+        tk.Label(content, text="Getting your media workspace ready", bg="#10182B", fg="#AEBBD2", font=("Segoe UI", 10)).pack(pady=(8, 18))
+        creator = tk.Label(content, text="Built by Krishna  ·  @krishna_shade", bg="#10182B", fg="#D2DDF0", font=("Segoe UI", 9), cursor="hand2")
+        creator.pack(pady=(0, 14))
+        creator.bind("<Button-1>", lambda _event: webbrowser.open("https://www.instagram.com/krishna_shade/"))
+        self._splash_progress = ttk.Progressbar(content, mode="indeterminate", length=190)
+        self._splash_progress.pack()
+        self._splash_progress.start(12)
+        self._splash.lift()
+
+    def _finish_loading_screen(self):
+        if hasattr(self, "_splash_progress"):
+            self._splash_progress.stop()
+        if hasattr(self, "_splash") and self._splash.winfo_exists():
+            self._splash.destroy()
+        self.root.deiconify()
+        self.root.lift()
 
     def _config_file(self) -> Path:
         return Path.home() / ".pocketmedia_studio.json"
@@ -218,9 +316,9 @@ class PocketMediaStudioApp:
         ttk.Label(frame, text="Quick Start Guide for YP3, HD/4K Video & Playlist Downloads").pack(anchor=tk.W, pady=(2, 10))
 
         steps = [
-            ("1. From Computer", "Add video files or folders (MP4, MOV, MKV, AVI, WebM, etc.). Choose YP3 (128x160 AVI), 360p-4K MP4, 30/60 FPS, or MP3/M4A/WAV, preview locally, and batch convert."),
+            ("1. From Computer", "Add video files or folders, select a trim mode (full video, a min:sec range, from a time to the end, or from the beginning to a time), choose an output format, and batch convert."),
             ("2. YouTube Tab", "Search YouTube with All / Artist / Videos / Playlist filters (100+ results with Load More), preview before downloading, or paste a YouTube playlist URL to export all songs into a .zip."),
-            ("3. Spotify Tab", "Paste any public Spotify playlist or album URL to download all tracks into a named .zip archive, or search with All / Artist / Videos / Playlist filters."),
+            ("3. Spotify Tab", "Paste a public Spotify playlist link, load its tracks in order, then download them into a named .zip archive."),
             ("4. Format Picker & Downloads Bar", "Press Download on any search result to pick YP3, 360p-4K, 60 FPS, or Audio-Only bitrates (96-320 kbps), and monitor progress in the right-hand Downloads bar."),
         ]
         for title, desc in steps:
@@ -235,7 +333,12 @@ class PocketMediaStudioApp:
 
         def close_guide():
             try:
-                self._config_file().write_text(json.dumps({"hide_guide": bool(hide_var.get())}), encoding="utf-8")
+                try:
+                    config = json.loads(self._config_file().read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    config = {}
+                config["hide_guide"] = bool(hide_var.get())
+                self._config_file().write_text(json.dumps(config, indent=2), encoding="utf-8")
             except Exception:
                 pass
             win.destroy()
@@ -248,7 +351,10 @@ class PocketMediaStudioApp:
 
         if hasattr(self, "_tk_logo"):
             ttk.Label(header, image=self._tk_logo).pack(side=tk.LEFT, padx=(0, 10))
-        ttk.Label(header, text="PocketMedia Studio", font=("Segoe UI", 16, "bold")).pack(side=tk.LEFT)
+        ttk.Label(header, text="PocketMedia Studio", style="Title.TLabel").pack(side=tk.LEFT)
+        creator = ttk.Label(header, text="Built by Krishna  ·  @krishna_shade", cursor="hand2")
+        creator.pack(side=tk.LEFT, padx=(12, 0))
+        creator.bind("<Button-1>", lambda _event: webbrowser.open("https://www.instagram.com/krishna_shade/"))
 
         right_hdr = ttk.Frame(header)
         right_hdr.pack(side=tk.RIGHT)
@@ -261,6 +367,12 @@ class PocketMediaStudioApp:
 
         ttk.Label(preset_bar, text="Format:").pack(side=tk.LEFT, padx=(0, 6))
         ttk.Combobox(preset_bar, textvariable=self.preset_var, values=PRESETS, state="readonly", width=22).pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(preset_bar, text="YP3 Detail:").pack(side=tk.LEFT, padx=(0, 6))
+        self.yp3_detail_combo = ttk.Combobox(preset_bar, textvariable=self.yp3_detail_var, values=("Standard", "Enhanced Detail"), state="readonly", width=17)
+        self.yp3_detail_combo.pack(side=tk.LEFT, padx=(0, 12))
+        self.preset_var.trace_add("write", lambda *_: self._update_yp3_detail_control())
+        self._update_yp3_detail_control()
 
         ttk.Label(preset_bar, text="FPS:").pack(side=tk.LEFT, padx=(0, 6))
         ttk.Combobox(preset_bar, textvariable=self.fps_var, values=FPS_OPTIONS, state="readonly", width=12).pack(side=tk.LEFT, padx=(0, 12))
@@ -312,6 +424,10 @@ class PocketMediaStudioApp:
         self.queue_tree.column("state", width=110)
         self.queue_tree.pack(fill=tk.BOTH, expand=True, padx=4, pady=(0, 6))
 
+    def _update_yp3_detail_control(self):
+        state = "readonly" if self.preset_var.get() == PRESETS[0] else "disabled"
+        self.yp3_detail_combo.configure(state=state)
+
     def _build_local_tab(self):
         bar = ttk.Frame(self.local_tab, padding=8)
         bar.pack(fill=tk.X)
@@ -319,36 +435,112 @@ class PocketMediaStudioApp:
         ttk.Button(bar, text="Add Folder...", command=self.add_local_folder).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(bar, text="Preview Selected", command=self.preview_selected_local).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(bar, text="Clear List", command=self.clear_local).pack(side=tk.LEFT)
-        ttk.Button(bar, text="Convert All", command=self.convert_local_all).pack(side=tk.RIGHT)
+        ttk.Button(bar, text="Convert All", style="Accent.TButton", command=self.convert_local_all).pack(side=tk.RIGHT)
+
+        trim_bar = ttk.LabelFrame(self.local_tab, text="Trim clip · min:sec", padding=(8, 6))
+        trim_bar.pack(fill=tk.X, padx=8, pady=(0, 6))
+        ttk.Combobox(trim_bar, textvariable=self.trim_mode_var, values=TRIM_MODES, state="readonly", width=25).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(trim_bar, text="From").pack(side=tk.LEFT)
+        self.trim_start_min_entry = ttk.Entry(trim_bar, textvariable=self.trim_start_min_var, width=4)
+        self.trim_start_min_entry.pack(side=tk.LEFT, padx=(5, 2))
+        ttk.Label(trim_bar, text="min :").pack(side=tk.LEFT)
+        self.trim_start_sec_entry = ttk.Entry(trim_bar, textvariable=self.trim_start_sec_var, width=4)
+        self.trim_start_sec_entry.pack(side=tk.LEFT, padx=(2, 4))
+        ttk.Label(trim_bar, text="sec").pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(trim_bar, text="To").pack(side=tk.LEFT)
+        self.trim_end_min_entry = ttk.Entry(trim_bar, textvariable=self.trim_end_min_var, width=4)
+        self.trim_end_min_entry.pack(side=tk.LEFT, padx=(5, 2))
+        ttk.Label(trim_bar, text="min :").pack(side=tk.LEFT)
+        self.trim_end_sec_entry = ttk.Entry(trim_bar, textvariable=self.trim_end_sec_var, width=4)
+        self.trim_end_sec_entry.pack(side=tk.LEFT, padx=(2, 4))
+        ttk.Label(trim_bar, text="sec").pack(side=tk.LEFT)
+        ttk.Label(trim_bar, text="Applies to all pending videos", foreground="#666666").pack(side=tk.RIGHT, padx=(10, 0))
+        self.trim_mode_var.trace_add("write", lambda *_: self._update_trim_controls())
+        self.preset_var.trace_add("write", lambda *_: self._refresh_local_output_names())
+        self.trim_mode_var.trace_add("write", lambda *_: self._refresh_local_output_names())
+        self._update_trim_controls()
 
         cols = ("file", "output", "status")
         self.local_tree = ttk.Treeview(self.local_tab, columns=cols, show="headings")
         self.local_tree.heading("file", text="Source File")
         self.local_tree.heading("output", text="Output File")
         self.local_tree.heading("status", text="Status")
+        self.local_tree.tag_configure("new-row", background="#E4ECFF")
         self.local_tree.column("file", width=320)
         self.local_tree.column("output", width=320)
         self.local_tree.column("status", width=140)
         self.local_tree.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
 
+    def _update_trim_controls(self):
+        mode = self.trim_mode_var.get()
+        start_state = "normal" if mode in (TRIM_MODES[1], TRIM_MODES[2]) else "disabled"
+        end_state = "normal" if mode in (TRIM_MODES[1], TRIM_MODES[3]) else "disabled"
+        self.trim_start_min_entry.configure(state=start_state)
+        self.trim_start_sec_entry.configure(state=start_state)
+        self.trim_end_min_entry.configure(state=end_state)
+        self.trim_end_sec_entry.configure(state=end_state)
+
+    def _trim_bounds(self) -> tuple[float | None, float | None]:
+        mode = self.trim_mode_var.get()
+        if mode == TRIM_MODES[0]:
+            return None, None
+        def read_time(minute_raw: str, second_raw: str, label: str) -> float:
+            try:
+                minute = int(minute_raw)
+                second = int(second_raw)
+            except ValueError as exc:
+                raise ValueError(f"Enter {label} as minutes and seconds.") from exc
+            if minute < 0 or not 0 <= second < 60:
+                raise ValueError("Minutes must be zero or greater and seconds must be between 0 and 59.")
+            return minute * 60 + second
+        if mode == TRIM_MODES[1]:
+            start = read_time(self.trim_start_min_var.get(), self.trim_start_sec_var.get(), "start")
+            end = read_time(self.trim_end_min_var.get(), self.trim_end_sec_var.get(), "end")
+            if end <= start:
+                raise ValueError("End time must be greater than start time.")
+            return start, end
+        if mode == TRIM_MODES[2]:
+            start = read_time(self.trim_start_min_var.get(), self.trim_start_sec_var.get(), "start")
+            return start, None
+        end = read_time(self.trim_end_min_var.get(), self.trim_end_sec_var.get(), "end")
+        if end <= 0:
+            raise ValueError("End time must be greater than zero.")
+        return 0.0, end
+
+    def _refresh_local_output_names(self):
+        if not hasattr(self, "local_tree"):
+            return
+        suffix, ext = preset_suffix_and_ext(self.preset_var.get())
+        clip_suffix = "_clip" if self.trim_mode_var.get() != TRIM_MODES[0] else ""
+        for path in self.local_files:
+            if self.local_tree.exists(str(path)):
+                self.local_tree.set(str(path), "output", f"{path.stem}{clip_suffix}{suffix}.{ext}")
+
     def _build_online_tab(self, parent: ttk.Frame, platform: str, query_var: tk.StringVar, filter_var: tk.StringVar) -> dict:
         top = ttk.Frame(parent, padding=8)
         top.pack(fill=tk.X)
 
-        ttk.Label(top, text="Filter:").pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Combobox(top, textvariable=filter_var, values=FILTER_OPTIONS, state="readonly", width=10).pack(side=tk.LEFT, padx=(0, 8))
+        if platform == "youtube":
+            ttk.Label(top, text="Filter:").pack(side=tk.LEFT, padx=(0, 4))
+            ttk.Combobox(top, textvariable=filter_var, values=FILTER_OPTIONS, state="readonly", width=10).pack(side=tk.LEFT, padx=(0, 8))
+        else:
+            ttk.Label(top, text="Playlist link:").pack(side=tk.LEFT, padx=(0, 6))
 
         entry = ttk.Entry(top, textvariable=query_var)
         entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
         entry.bind("<Return>", lambda _e: self.perform_search(platform))
-        ttk.Button(top, text="Search / Load", command=lambda: self.perform_search(platform)).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(top, text="Search / Load" if platform == "youtube" else "Load Playlist", command=lambda: self.perform_search(platform)).pack(side=tk.LEFT, padx=(0, 8))
 
-        zip_btn = ttk.Button(top, text="Download Playlist ZIP", command=lambda: self.download_playlist_zip(platform), state=tk.DISABLED)
+        zip_btn = ttk.Button(top, text="Download Playlist ZIP", style="Accent.TButton", command=lambda: self.download_playlist_zip(platform), state=tk.DISABLED)
         zip_btn.pack(side=tk.LEFT)
 
-        cols = ("title", "artist", "duration")
+        cols = ("order", "title", "artist", "duration") if platform == "spotify" else ("title", "artist", "duration")
         tree = ttk.Treeview(parent, columns=cols, show="tree headings")
-        tree.heading("#0", text="Thumb")
+        tree.tag_configure("new-row", background="#E4ECFF")
+        tree.heading("#0", text="Cover" if platform == "spotify" else "Thumb")
+        if platform == "spotify":
+            tree.heading("order", text="#")
+            tree.column("order", width=46, stretch=False, anchor=tk.CENTER)
         tree.heading("title", text="Title")
         tree.heading("artist", text="Channel / Artist")
         tree.heading("duration", text="Duration")
@@ -356,19 +548,30 @@ class PocketMediaStudioApp:
         tree.column("title", width=340)
         tree.column("artist", width=150)
         tree.column("duration", width=70)
+
+        if platform == "spotify":
+            ttk.Label(parent, text="Paste a public Spotify playlist link. Track numbers follow the playlist order.").pack(anchor=tk.W, padx=12, pady=(0, 4))
         tree.pack(fill=tk.BOTH, expand=True, padx=8)
 
         action_bar = ttk.Frame(parent, padding=8)
         action_bar.pack(fill=tk.X)
         ttk.Button(action_bar, text="Preview Selected", command=lambda: self.preview_selected_online(platform)).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(action_bar, text="Download Selected...", command=lambda: self.prompt_download_selected(platform)).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(action_bar, text="Open Selected Playlist", command=lambda: self.open_selected_playlist(platform)).pack(side=tk.LEFT, padx=(0, 8))
-        load_more_btn = ttk.Button(action_bar, text="Load More (+100)", command=lambda: self.load_more(platform), state=tk.DISABLED)
-        load_more_btn.pack(side=tk.RIGHT)
+        if platform == "youtube":
+            ttk.Button(action_bar, text="Open Selected Playlist", command=lambda: self.open_selected_playlist(platform)).pack(side=tk.LEFT, padx=(0, 8))
+            load_more_btn = ttk.Button(action_bar, text="Load More (+100)", command=lambda: self.load_more(platform), state=tk.DISABLED)
+            load_more_btn.pack(side=tk.RIGHT)
+        else:
+            load_more_btn = ttk.Button(action_bar, text="Load More (+100)", state=tk.DISABLED)
         count_lbl = ttk.Label(action_bar, text="0 results")
         count_lbl.pack(side=tk.RIGHT, padx=(0, 10))
 
         return {"tree": tree, "zip_btn": zip_btn, "load_more_btn": load_more_btn, "count_lbl": count_lbl}
+
+    def _flash_tree_row(self, tree: ttk.Treeview, iid: str):
+        """Briefly highlight new queue and search rows as they arrive."""
+        tree.item(iid, tags=("new-row",))
+        self.root.after(650, lambda: tree.item(iid, tags=()) if tree.exists(iid) else None)
 
     def clear_done_queue(self):
         for iid in list(self.queue_tree.get_children()):
@@ -403,8 +606,10 @@ class PocketMediaStudioApp:
             return
         self.local_files.append(path)
         suffix, ext = preset_suffix_and_ext(self.preset_var.get())
-        out_name = f"{path.stem}{suffix}.{ext}"
+        clip_suffix = "_clip" if self.trim_mode_var.get() != TRIM_MODES[0] else ""
+        out_name = f"{path.stem}{clip_suffix}{suffix}.{ext}"
         self.local_tree.insert("", tk.END, iid=str(path), values=(path.name, out_name, "Pending"))
+        self._flash_tree_row(self.local_tree, str(path))
 
     def clear_local(self):
         self.local_files.clear()
@@ -430,14 +635,21 @@ class PocketMediaStudioApp:
         preset = self.preset_var.get()
         bitrate = self.bitrate_var.get()
         fps = self.fps_var.get()
+        yp3_detail = self.yp3_detail_var.get()
+        try:
+            trim_start, trim_end = self._trim_bounds()
+        except ValueError as exc:
+            messagebox.showerror("Invalid Trim Range", str(exc))
+            return
         suffix, ext = preset_suffix_and_ext(preset)
+        clip_suffix = "_clip" if trim_start is not None or trim_end is not None else ""
 
         for path in list(self.local_files):
-            out_path = out_dir / f"{path.stem}{suffix}.{ext}"
+            out_path = out_dir / f"{path.stem}{clip_suffix}{suffix}.{ext}"
             self.local_tree.set(str(path), "status", "Converting...")
 
             def worker(src=path, dst=out_path):
-                args = build_ffmpeg_args(self.ffmpeg_bin, str(src), str(dst), preset, bitrate, fps)
+                args = build_ffmpeg_args(self.ffmpeg_bin, str(src), str(dst), preset, bitrate, fps, trim_start, trim_end, yp3_detail)
                 proc = subprocess.run(args, capture_output=True, creationflags=subprocess_flags())
                 status = "Done" if proc.returncode == 0 else "Failed"
                 self.root.after(0, lambda: self.local_tree.set(str(src), "status", status))
@@ -470,36 +682,25 @@ class PocketMediaStudioApp:
         def task():
             try:
                 pl_title = None
-                if "open.spotify.com/" in query.lower() or query.lower().startswith("spotify:"):
+                if platform == "spotify":
                     pl_title, items = self._fetch_spotify_playlist(query)
                 elif ("youtube.com/" in query.lower() or "youtu.be/" in query.lower()) and "list=" in query.lower():
                     pl_title, items = self._ytdlp_dump(query)
-                elif platform == "spotify":
-                    if flt == "Playlist":
-                        items = self._search_deezer_playlists(query, index=0)
-                        if not items and self.ytdlp_bin:
-                            _, items = self._ytdlp_search_page(query, "Playlist", 1, 100)
-                    elif flt == "Videos" and self.ytdlp_bin:
-                        _, items = self._ytdlp_search_page(f"{query} official music video", "Videos", 1, 100)
-                    else:
-                        dq = f'artist:"{query}"' if flt == "Artist" else query
-                        items = self._search_deezer_tracks(dq, index=0)
-                        if not items:
-                            items = self._search_itunes_music(query)
-                        if not items and self.ytdlp_bin:
-                            _, items = self._ytdlp_search_page(query, flt, 1, 100)
                 else:
                     _, items = self._ytdlp_search_page(query, flt, 1, 100)
 
                 self.root.after(0, lambda: self._populate_results(platform, pl_title, items, append=False))
             except Exception as exc:
-                self.root.after(0, lambda: messagebox.showerror("Search Error", str(exc)))
+                def show_error(error=str(exc)):
+                    widgets["count_lbl"].config(text="Search failed")
+                    messagebox.showerror("Search Error", error)
+                self.root.after(0, show_error)
 
         threading.Thread(target=task, daemon=True).start()
 
     def load_more(self, platform: str):
         query = (self.yt_query_var if platform == "youtube" else self.sp_query_var).get().strip()
-        if not query or not self.ytdlp_bin:
+        if not query:
             return
         flt = (self.yt_filter_var if platform == "youtube" else self.sp_filter_var).get()
         start = (self.yt_end if platform == "youtube" else self.sp_end) + 1
@@ -511,14 +712,7 @@ class PocketMediaStudioApp:
 
         def task():
             try:
-                if platform == "spotify" and flt != "Videos":
-                    if flt == "Playlist":
-                        items = self._search_deezer_playlists(query, index=start - 1)
-                    else:
-                        dq = f'artist:"{query}"' if flt == "Artist" else query
-                        items = self._search_deezer_tracks(dq, index=start - 1)
-                else:
-                    _, items = self._ytdlp_search_page(query, flt, start, end)
+                _, items = self._ytdlp_search_page(query, flt, start, end)
                 self.root.after(0, lambda: self._populate_results(platform, None, items, append=True))
             except Exception:
                 pass
@@ -545,7 +739,9 @@ class PocketMediaStudioApp:
             store.append(item)
             iid = f"{platform}_{idx}"
             dur = "PLAYLIST" if item.get("is_playlist") else item.get("duration_str", "--:--")
-            tree.insert("", tk.END, iid=iid, text="", values=(item["title"], item["channel"], dur))
+            values = (f"{idx + 1:02d}", item["title"], item["channel"], dur) if platform == "spotify" else (item["title"], item["channel"], dur)
+            tree.insert("", tk.END, iid=iid, text="", values=values)
+            self._flash_tree_row(tree, iid)
             if HAS_PIL and item.get("thumb"):
                 threading.Thread(target=self._load_thumb, args=(tree, iid, item["thumb"]), daemon=True).start()
 
@@ -622,17 +818,27 @@ class PocketMediaStudioApp:
         return playlist_title, items
 
     def _fetch_spotify_playlist(self, url_or_uri: str) -> tuple[str, list[dict]]:
-        m = re.search(r"(playlist|album)[/:]([A-Za-z0-9]+)", url_or_uri)
-        if not m:
-            raise RuntimeError("Invalid Spotify playlist/album URL.")
-        kind, pid = m.group(1), m.group(2)
-        req = urllib.request.Request(f"https://open.spotify.com/embed/{kind}/{pid}", headers={"User-Agent": "Mozilla/5.0"})
+        value = url_or_uri.strip()
+        if value.lower().startswith("spotify:playlist:"):
+            pid = value.split(":", 2)[2].split("?", 1)[0]
+        else:
+            parsed = urllib.parse.urlparse(value)
+            match = re.fullmatch(r"/playlist/([A-Za-z0-9]+)(?:/)?", parsed.path)
+            if parsed.hostname != "open.spotify.com" or not match:
+                raise RuntimeError("Paste a Spotify playlist link (open.spotify.com/playlist/…).")
+            pid = match.group(1)
+        if not re.fullmatch(r"[A-Za-z0-9]+", pid):
+            raise RuntimeError("Paste a valid Spotify playlist link.")
+        req = urllib.request.Request(f"https://open.spotify.com/embed/playlist/{pid}", headers={"User-Agent": "Mozilla/5.0"})
         html = urllib.request.urlopen(req, timeout=15).read().decode("utf-8", errors="ignore")
         match = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', html)
         if not match:
-            raise RuntimeError("Could not load Spotify playlist.")
+            raise RuntimeError("Could not load this Spotify playlist. Check that the playlist is public and the link is correct.")
         entity = json.loads(match.group(1))["props"]["pageProps"]["state"]["data"]["entity"]
         title = entity.get("name") or entity.get("title") or "Spotify Playlist"
+        cover_art = entity.get("coverArt") or {}
+        cover_sources = cover_art.get("sources") or []
+        cover_url = cover_sources[0].get("url") if cover_sources else None
         items = []
         for idx, t in enumerate(entity.get("trackList", [])):
             name = t.get("title") or f"Track {idx + 1}"
@@ -643,78 +849,12 @@ class PocketMediaStudioApp:
                 "title": f"{name} — {artist}",
                 "channel": artist,
                 "duration_str": f"{sec // 60}:{sec % 60:02d}" if sec else "--:--",
-                "thumb": None,
-                "url": url_or_uri,
+                "thumb": cover_url,
+                "url": f"https://open.spotify.com/playlist/{pid}",
                 "is_playlist": False,
                 "fallback_query": f"{name} {artist} official audio",
             })
         return title, items
-
-    def _search_deezer_tracks(self, query: str, index: int = 0) -> list[dict]:
-        q = urllib.parse.quote(query)
-        raw = urllib.request.urlopen(f"https://api.deezer.com/search?q={q}&limit=100&index={index}", timeout=10).read()
-        data = json.loads(raw)
-        items = []
-        for t in data.get("data", []):
-            name = t.get("title", "Track")
-            artist = (t.get("artist") or {}).get("name", "Artist")
-            sec = int(t.get("duration") or 0)
-            album = t.get("album") or {}
-            items.append({
-                "id": f"dz_{t.get('id')}",
-                "title": f"{name} — {artist}",
-                "channel": artist,
-                "duration_str": f"{sec // 60}:{sec % 60:02d}" if sec else "--:--",
-                "thumb": album.get("cover_medium") or album.get("cover"),
-                "url": t.get("link", ""),
-                "preview_url": t.get("preview") or None,
-                "is_playlist": False,
-                "fallback_query": f"{name} {artist} official audio",
-            })
-        return items
-
-    def _search_deezer_playlists(self, query: str, index: int = 0) -> list[dict]:
-        q = urllib.parse.quote(query)
-        raw = urllib.request.urlopen(f"https://api.deezer.com/search/playlist?q={q}&limit=100&index={index}", timeout=10).read()
-        data = json.loads(raw)
-        items = []
-        for pl in data.get("data", []):
-            pid = pl.get("id")
-            user = (pl.get("user") or {}).get("name", "Playlist")
-            nb = pl.get("nb_tracks")
-            items.append({
-                "id": f"dz_pl_{pid}",
-                "title": pl.get("title", "Playlist"),
-                "channel": f"{user} • {nb} tracks" if nb else user,
-                "duration_str": "PLAYLIST",
-                "thumb": pl.get("picture_medium") or pl.get("picture"),
-                "url": pl.get("link") or f"https://www.deezer.com/playlist/{pid}",
-                "is_playlist": True,
-                "fallback_query": None,
-            })
-        return items
-
-    def _search_itunes_music(self, query: str) -> list[dict]:
-        q = urllib.parse.quote(query)
-        raw = urllib.request.urlopen(f"https://itunes.apple.com/search?term={q}&media=music&entity=song&limit=100", timeout=15).read()
-        data = json.loads(raw)
-        items = []
-        for r in data.get("results", []):
-            name = r.get("trackName", "Track")
-            artist = r.get("artistName", "Artist")
-            sec = int((r.get("trackTimeMillis") or 0) / 1000)
-            items.append({
-                "id": f"it_{r.get('trackId')}",
-                "title": f"{name} — {artist}",
-                "channel": artist,
-                "duration_str": f"{sec // 60}:{sec % 60:02d}" if sec else "--:--",
-                "thumb": r.get("artworkUrl100"),
-                "url": r.get("trackViewUrl", ""),
-                "preview_url": r.get("previewUrl"),
-                "is_playlist": False,
-                "fallback_query": f"{name} {artist} official audio",
-            })
-        return items
 
     def open_selected_playlist(self, platform: str):
         widgets = self.yt_widgets if platform == "youtube" else self.sp_widgets

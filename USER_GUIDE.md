@@ -23,10 +23,11 @@ PocketMedia Studio is a native desktop media converter and downloader for **macO
 ### 1. From Computer
 - Drag & drop videos or folders (`.mp4`, `.mov`, `.mkv`, `.avi`, `.webm`, `.m4v`, `.flv`, `.wmv`, `.ts`, `.3gp`, `.mpg`, etc.) or use **Add Videos…** / **Add Folder…**.
 - Pick your target preset:
-  - **YP3 (128×160 AVI):** Exact hardware profile (`transpose=1`, `mjpeg`, `q:v 1`, `128×160`, `20 fps`, `pcm_s16le`, `22050 Hz`, Lanczos scaling).
+  - **YP3 (128×160 AVI):** Exact hardware profile (`transpose=1`, `mjpeg`, `q:v 1`, `128×160`, `20 fps`, `pcm_s16le`, `22050 Hz`). Choose **Enhanced Detail** for Lanczos scaling and gentle sharpening.
   - **MP4 Video:** `360p`, `480p`, `720p HD`, `1080p Full HD`, `4K UHD (2160p)`, or `Original`, with `Original / 30 / 60 FPS`, quality, and rotation controls.
   - **Audio Only:** `MP3`, `M4A (AAC)`, or `WAV`, with `96–320 kbps` bitrate selection.
 - Click the **Preview** button on any video to watch it at original resolution with full playback controls.
+- Use **Trim clip** to convert the full video, a selected start-to-end range, a start time through the end, or the beginning through an end time. Enter minutes and seconds (seconds must be 0–59); the range applies to every pending video, and trimmed files get a `_clip` filename suffix.
 
 ### 2. YouTube
 - Use the **Filter** bar (**All**, **Artist**, **Videos**, **Playlist**) to search for videos, songs, artists, or playlists.
@@ -35,8 +36,8 @@ PocketMedia Studio is a native desktop media converter and downloader for **macO
 - Click **Preview** to watch before downloading, or **Download** to choose exact format, FPS, and audio bitrate.
 
 ### 3. Spotify
-- Paste any public **Spotify Playlist or Album URL** (`https://open.spotify.com/playlist/...`) to load all tracks and download them into `<Playlist Name>.zip`.
-- Search songs, artists, or playlists using the **Filter** bar. *(If Spotify is blocked on your current Wi-Fi network, the app notifies you and automatically falls back to Music & YouTube results.)*
+- Paste a public **Spotify playlist link** (`https://open.spotify.com/playlist/...`) and choose **Download Playlist ZIP** to download its tracks in playlist order into `<Playlist Name>.zip`.
+- This tab loads public Spotify playlists only.
 
 ### 4. Side Downloads Bar
 - Keep adding downloads across searches while the right-hand **Downloads** bar downloads, converts, and reveals finished files in Finder / Explorer.

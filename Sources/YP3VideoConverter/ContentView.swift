@@ -6,27 +6,44 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @Bindable var viewModel: ConverterViewModel
     @State private var isDropTargeted = false
-    @State private var showCommandPopover = false
     @State private var showGuideSheet = false
+    @State private var isLaunchScreenVisible = true
     @AppStorage("hasSeenQuickStartGuide") private var hasSeenQuickStartGuide = false
 
     var body: some View {
         VStack(spacing: 0) {
             headerView
             Divider()
-            if viewModel.mainMode == .fromComputer {
-                presetBar
-                Divider()
-                controlsBar
-                Divider()
-                queueArea
-                Divider()
-                footerBar
-            } else {
-                OnlineSearchView(viewModel: viewModel)
+            Group {
+                if viewModel.mainMode == .fromComputer {
+                    presetBar
+                    Divider()
+                    trimBar
+                    Divider()
+                    controlsBar
+                    Divider()
+                    queueToolbar
+                    Divider()
+                    queueArea
+                    Divider()
+                    footerBar
+                } else {
+                    OnlineSearchView(viewModel: viewModel)
+                }
+            }
+            .transition(.opacity)
+            attributionFooter
+        }
+        .frame(minWidth: 1120, minHeight: 720)
+        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: viewModel.mainMode)
+        .animation(.easeInOut(duration: 0.32), value: isLaunchScreenVisible)
+        .overlay {
+            if isLaunchScreenVisible {
+                LaunchScreenView()
+                    .transition(.opacity)
+                    .zIndex(5)
             }
         }
-        .frame(minWidth: 920, minHeight: 620)
         .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
             guard viewModel.mainMode == .fromComputer else { return false }
             return handleDrop(providers: providers)
@@ -44,8 +61,14 @@ struct ContentView: View {
             QuickStartGuideSheet(hasSeenGuide: $hasSeenQuickStartGuide)
         }
         .onAppear {
-            if !hasSeenQuickStartGuide {
-                showGuideSheet = true
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 950_000_000)
+                withAnimation(.easeInOut(duration: 0.32)) {
+                    isLaunchScreenVisible = false
+                }
+                if !hasSeenQuickStartGuide {
+                    showGuideSheet = true
+                }
             }
         }
     }
@@ -64,6 +87,23 @@ struct ContentView: View {
                 .labelsHidden()
                 .frame(width: 195)
                 .disabled(viewModel.isConverting)
+            }
+
+            if viewModel.selectedPreset == .yp3 {
+                HStack(spacing: 6) {
+                    Text("YP3 Detail:")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Picker("YP3 Detail", selection: $viewModel.selectedYP3Detail) {
+                        ForEach(YP3DetailMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 145)
+                    .help("Enhanced Detail uses Lanczos scaling and gentle sharpening for the 128×160 output.")
+                    .disabled(viewModel.isConverting)
+                }
             }
 
             if viewModel.selectedPreset.supportsAudioBitrate {
@@ -133,6 +173,64 @@ struct ContentView: View {
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
     }
 
+    private var trimBar: some View {
+        HStack(spacing: 10) {
+            Label("Trim clip", systemImage: "scissors")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+
+            Picker("Trim range", selection: $viewModel.trimMode) {
+                ForEach(VideoTrimMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 205)
+            .disabled(viewModel.isConverting)
+
+            if viewModel.trimMode == .betweenTimes || viewModel.trimMode == .fromTimeToEnd {
+                trimTimeFields("From", minute: $viewModel.trimStartMinute, second: $viewModel.trimStartSecond)
+            }
+            if viewModel.trimMode == .betweenTimes || viewModel.trimMode == .startToTime {
+                trimTimeFields("To", minute: $viewModel.trimEndMinute, second: $viewModel.trimEndSecond)
+            } else if viewModel.trimMode == .fromTimeToEnd {
+                Text("to end of video")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 8)
+            Text("Applied to all pending videos")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.045))
+    }
+
+    private func trimTimeFields(_ label: String, minute: Binding<Int>, second: Binding<Int>) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            TextField("min", value: minute, format: .number)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 48)
+                .disabled(viewModel.isConverting)
+            Text("min")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            TextField("sec", value: second, format: .number)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 48)
+                .disabled(viewModel.isConverting)
+            Text("sec")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private var headerView: some View {
         HStack(spacing: 14) {
             if let logoURL = Bundle.main.url(forResource: "logo", withExtension: "png"),
@@ -164,13 +262,7 @@ struct ContentView: View {
 
             Spacer()
 
-            Picker("Mode", selection: $viewModel.mainMode) {
-                ForEach(MainMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 310)
+            modeSwitcher
 
             Button {
                 showGuideSheet = true
@@ -180,41 +272,86 @@ struct ContentView: View {
             .buttonStyle(.bordered)
             .help("Open Quick Start Guide")
 
-            Button {
-                showCommandPopover.toggle()
-            } label: {
-                Label("Command", systemImage: "terminal")
-            }
-            .buttonStyle(.bordered)
-            .popover(isPresented: $showCommandPopover, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("FFmpeg Conversion Command")
-                        .font(.headline)
-                    Text(FFmpegService.displayCommandString())
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding(10)
-                        .background(Color(nsColor: .textBackgroundColor))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                    Text("All added videos (MP4, MOV, MKV, AVI, WebM, etc.) are converted using these exact parameters.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(14)
-                .frame(width: 480)
-            }
-
             ffmpegStatusBadge
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .background(.bar)
+        .padding(.vertical, 12)
+        .background {
+            LinearGradient(
+                colors: [Color.accentColor.opacity(0.12), Color(nsColor: .windowBackgroundColor).opacity(0.94)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Color.primary.opacity(0.06)).frame(height: 1)
+            }
+        }
+    }
+
+    private var attributionFooter: some View {
+        HStack(spacing: 5) {
+            Text("Built by Krishna")
+                .foregroundStyle(.secondary)
+            Text("·")
+                .foregroundStyle(.tertiary)
+            Link("@krishna_shade", destination: URL(string: "https://www.instagram.com/krishna_shade/")!)
+                .foregroundStyle(Color.accentColor)
+        }
+        .font(.caption2)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 7)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+    }
+
+    private var modeSwitcher: some View {
+        HStack(spacing: 4) {
+            ForEach(MainMode.allCases) { mode in
+                let isSelected = viewModel.mainMode == mode
+                Button {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                        viewModel.mainMode = mode
+                    }
+                } label: {
+                    Label(mode.rawValue, systemImage: modeIcon(for: mode))
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .labelStyle(.titleAndIcon)
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 8)
+                        .background {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(Color(nsColor: .windowBackgroundColor))
+                                    .shadow(color: .black.opacity(0.09), radius: 5, y: 2)
+                                    .matchedGeometryEffect(id: "active-mode-pill", in: modeSwitcherNamespace)
+                            }
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("Switch to \(mode.rawValue)")
+            }
+        }
+        .padding(4)
+        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .frame(width: 342)
+    }
+
+    @Namespace private var modeSwitcherNamespace
+
+    private func modeIcon(for mode: MainMode) -> String {
+        switch mode {
+        case .fromComputer: "folder"
+        case .youtube: "play.rectangle"
+        case .spotify: "music.note.list"
+        }
     }
 
     private var activePresetSummary: String {
         switch viewModel.selectedPreset {
         case .yp3:
-            return "128×160 • MJPEG (q=1) • 20 fps • transpose=1 • PCM 22.05 kHz • *_yp3.avi"
+            return "128×160 • MJPEG (q=1) • \(viewModel.selectedYP3Detail.rawValue) • 20 fps • PCM 22.05 kHz"
         case .mp3, .m4a:
             return "\(viewModel.selectedPreset.rawValue) • \(viewModel.selectedAudioBitrate.displayName)"
         case .wav:
@@ -345,6 +482,45 @@ struct ContentView: View {
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
     }
 
+    private var queueToolbar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "square.stack.3d.up.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+            Text("Conversion Queue")
+                .font(.callout.weight(.semibold))
+
+            Text("\(viewModel.jobs.count) items")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .contentTransition(.numericText())
+
+            Spacer()
+
+            queueCountBadge(title: "Pending", count: viewModel.pendingCount, color: .blue, icon: "clock")
+            queueCountBadge(title: "Done", count: viewModel.completedCount, color: .green, icon: "checkmark.circle.fill")
+            if viewModel.failedCount > 0 {
+                queueCountBadge(title: "Issues", count: viewModel.failedCount, color: .red, icon: "exclamationmark.circle.fill")
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 9)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.42))
+    }
+
+    private func queueCountBadge(title: String, count: Int, color: Color, icon: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon).font(.caption2.weight(.bold))
+            Text("\(count)").font(.caption.weight(.bold)).contentTransition(.numericText())
+            Text(title).font(.caption)
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(color.opacity(0.095), in: Capsule())
+        .animation(.snappy(duration: 0.24), value: count)
+    }
+
     private var outputFolderLabel: String {
         if let custom = viewModel.customOutputFolder {
             return custom.lastPathComponent
@@ -380,9 +556,14 @@ struct ContentView: View {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
                             )
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .bottom).combined(with: .opacity),
+                                removal: .scale(scale: 0.96).combined(with: .opacity)
+                            ))
                         }
                     }
                     .padding(16)
+                    .animation(.snappy(duration: 0.28), value: viewModel.jobs.map(\.id))
                 }
             }
 
@@ -414,6 +595,9 @@ struct ContentView: View {
                 Image(systemName: "video.badge.plus")
                     .font(.system(size: 36, weight: .medium))
                     .foregroundStyle(Color.accentColor)
+                    .scaleEffect(isDropTargeted ? 1.12 : 1)
+                    .symbolEffect(.bounce, value: isDropTargeted)
+                    .animation(.spring(response: 0.3, dampingFraction: 0.58), value: isDropTargeted)
             }
 
             VStack(spacing: 6) {
@@ -538,6 +722,76 @@ struct ContentView: View {
             }
         }
         return matched
+    }
+}
+
+private struct LaunchScreenView: View {
+    @State private var logoFloats = false
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.055, green: 0.09, blue: 0.17), Color(red: 0.09, green: 0.14, blue: 0.27)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            Circle()
+                .fill(Color.accentColor.opacity(0.22))
+                .frame(width: 360, height: 360)
+                .blur(radius: 90)
+                .offset(x: 260, y: -190)
+
+            VStack(spacing: 16) {
+                if let logoURL = Bundle.main.url(forResource: "logo", withExtension: "png"),
+                   let nsLogo = NSImage(contentsOf: logoURL) {
+                    Image(nsImage: nsLogo)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 138, height: 138)
+                        .shadow(color: .black.opacity(0.28), radius: 24, y: 12)
+                        .scaleEffect(logoFloats ? 1.0 : 0.94)
+                        .offset(y: logoFloats ? -4 : 4)
+                } else {
+                    Image(systemName: "film.stack.fill")
+                        .font(.system(size: 84))
+                        .foregroundStyle(.white)
+                }
+
+                Text("PocketMedia Studio")
+                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+
+                Text("Getting your media workspace ready")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.7))
+
+                HStack(spacing: 5) {
+                    Text("Built by Krishna")
+                        .foregroundStyle(.white.opacity(0.6))
+                    Text("·")
+                        .foregroundStyle(.white.opacity(0.4))
+                    Link("@krishna_shade", destination: URL(string: "https://www.instagram.com/krishna_shade/")!)
+                        .foregroundStyle(.white.opacity(0.82))
+                }
+                .font(.system(size: 12, weight: .medium))
+
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white.opacity(0.88))
+                    .padding(.top, 4)
+            }
+            .multilineTextAlignment(.center)
+            .padding(48)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(red: 0.055, green: 0.09, blue: 0.17))
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) {
+                logoFloats = true
+            }
+        }
     }
 }
 
@@ -736,9 +990,7 @@ private struct OnlineSearchView: View {
                 ? "Enter playlist name or paste YouTube playlist URL…"
                 : "Search YouTube or paste a YouTube playlist/video URL…"
         case .spotify:
-            return viewModel.searchFilter == .playlist
-                ? "Enter playlist name or paste Spotify playlist URL…"
-                : "Search Spotify songs, artists, or paste a Spotify playlist URL…"
+            return "Paste a Spotify playlist link…"
         }
     }
 
@@ -747,7 +999,7 @@ private struct OnlineSearchView: View {
             // Toolbar: Active Platform + Filter + Save folder + Queue toggle
             HStack(spacing: 12) {
                 Label(
-                    viewModel.onlineSource == .youtube ? "YouTube Search & Playlists" : "Spotify Links & Music Search",
+                    viewModel.onlineSource == .youtube ? "YouTube Search & Playlists" : "Spotify Playlist Downloader",
                     systemImage: viewModel.onlineSource == .youtube ? "play.rectangle.fill" : "music.note.list"
                 )
                 .font(.subheadline.weight(.semibold))
@@ -756,17 +1008,19 @@ private struct OnlineSearchView: View {
                 Divider()
                     .frame(height: 18)
 
-                HStack(spacing: 6) {
-                    Text("Filter:")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Picker("Filter", selection: $viewModel.searchFilter) {
-                        ForEach(SearchFilter.allCases) { f in
-                            Text(f.rawValue).tag(f)
+                if viewModel.onlineSource == .youtube {
+                    HStack(spacing: 6) {
+                        Text("Filter:")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Picker("Filter", selection: $viewModel.searchFilter) {
+                            ForEach(SearchFilter.allCases) { f in
+                                Text(f.rawValue).tag(f)
+                            }
                         }
+                        .pickerStyle(.segmented)
+                        .frame(width: 260)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 260)
                 }
 
                 Spacer()
@@ -813,7 +1067,8 @@ private struct OnlineSearchView: View {
                             .controlSize(.small)
                             .frame(width: 72)
                     } else {
-                        Label("Search", systemImage: "magnifyingglass")
+                        Label(viewModel.onlineSource == .spotify ? "Load Playlist" : "Search",
+                              systemImage: viewModel.onlineSource == .spotify ? "arrow.down.to.line" : "magnifyingglass")
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -930,14 +1185,12 @@ private struct OnlineSearchView: View {
                                     .foregroundStyle(viewModel.onlineSource == .spotify ? Color.green : Color.accentColor)
                             }
                             if viewModel.onlineSource == .spotify {
-                                Text("Paste a Spotify Playlist or Album Link")
+                                Text("Download a Spotify Playlist")
                                     .font(.title3.weight(.semibold))
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text("1. Open Spotify → click Share → Copy link to playlist or album.")
-                                    Text("2. Paste the link into the search bar above and press Search.")
-                                    Text("3. Click Download All as ZIP to save all songs in <Playlist>.zip.")
-                                    Text("Tip: You can also search any song, artist, or playlist name above.")
-                                        .foregroundStyle(.secondary)
+                                    Label("Copy a public playlist link from Spotify.", systemImage: "1.circle.fill")
+                                    Label("Paste it above and choose Load Playlist.", systemImage: "2.circle.fill")
+                                    Label("Download Playlist ZIP to save tracks in order.", systemImage: "3.circle.fill")
                                 }
                                 .font(.callout)
                                 .padding(14)
@@ -964,16 +1217,24 @@ private struct OnlineSearchView: View {
                     } else {
                         ScrollView {
                             LazyVStack(spacing: 8) {
-                                ForEach(viewModel.youtubeResults) { result in
-                                    YouTubeResultRow(
-                                        result: result,
-                                        state: viewModel.youtubeStates[result.id] ?? .idle,
-                                        isLoadingPreview: viewModel.isLoadingPreview,
-                                        onPreview: { viewModel.previewYouTubeResult(result) },
-                                        onOpenPlaylist: { viewModel.openPlaylist(result) },
-                                        onDownload: { viewModel.downloadPickerResult = result },
-                                        onReveal: { url in viewModel.revealInFinder(url) }
-                                    )
+                                ForEach(Array(viewModel.youtubeResults.enumerated()), id: \.element.id) { index, result in
+                                    HStack(spacing: 8) {
+                                        if viewModel.onlineSource == .spotify {
+                                            Text(String(format: "%02d", index + 1))
+                                                .font(.caption.monospacedDigit().weight(.semibold))
+                                                .foregroundStyle(.secondary)
+                                                .frame(width: 28, alignment: .trailing)
+                                        }
+                                        YouTubeResultRow(
+                                            result: result,
+                                            state: viewModel.youtubeStates[result.id] ?? .idle,
+                                            isLoadingPreview: viewModel.isLoadingPreview,
+                                            onPreview: { viewModel.previewYouTubeResult(result) },
+                                            onOpenPlaylist: { viewModel.openPlaylist(result) },
+                                            onDownload: { viewModel.downloadPickerResult = result },
+                                            onReveal: { url in viewModel.revealInFinder(url) }
+                                        )
+                                    }
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 10)
                                     .background(
@@ -1567,7 +1828,7 @@ private struct QuickStartGuideSheet: View {
                         icon: "music.note.list",
                         color: .green,
                         title: "3. Spotify Tab",
-                        body: "Paste any public Spotify playlist or album link to fetch all tracks and download them into a named .zip archive. When Spotify is unavailable on a restricted network, Music & YouTube results are shown automatically."
+                        body: "Paste a public Spotify playlist link to fetch all tracks in order and download them into a named .zip archive."
                     )
                     guideCard(
                         icon: "slider.horizontal.3",
