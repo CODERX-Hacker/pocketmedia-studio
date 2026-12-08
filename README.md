@@ -4,8 +4,8 @@ Native **macOS** and **Windows 11** media converter and downloader built for **Y
 
 ## Downloads
 
-- **macOS (Apple Silicon / macOS 14+):** [Download PocketMedia-Studio-macOS.app.zip](https://github.com/CODERX-Hacker/pocketmedia-studio/releases/latest/download/PocketMedia-Studio-macOS.app.zip)
-- **Windows 11:** [Download PocketMedia-Studio-Windows11.zip](https://github.com/CODERX-Hacker/pocketmedia-studio/releases/latest/download/PocketMedia-Studio-Windows11.zip)
+- **macOS (Apple Silicon / macOS 14+):** [Download the macOS installer](https://github.com/CODERX-Hacker/pocketmedia-studio/releases/latest/download/PocketMedia-Studio-macOS.pkg), open the `.pkg`, and follow the installer.
+- **Windows 11:** [Download the setup bundle](https://github.com/CODERX-Hacker/pocketmedia-studio/releases/latest/download/PocketMedia-Studio-Windows11.zip), extract it, then run `Install & Launch (Windows 11).bat` once. No manual `.exe` build is needed.
 - **Website:** https://coderx-hacker.github.io/pocketmedia-studio/
 
 ## Features

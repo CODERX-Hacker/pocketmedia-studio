@@ -7,10 +7,7 @@ PocketMedia Studio — Windows 11 Quick Start Guide
 2. Normal launch (like an .exe):
    Double-click the "PocketMedia Studio" Desktop shortcut or "PocketMedia Studio.vbs".
 
-3. Optional standalone .exe build:
-   Double-click "build_windows.bat" to compile "dist\PocketMedia Studio.exe".
-
-4. Tabs:
+3. Tabs:
    - From Computer: Add local videos/folders, preview, choose a trim mode (full video, min:sec range, from a time to end, or start to a time), and convert to YP3 (128x160 AVI), 360p-4K MP4 (30/60 FPS), or MP3/M4A/WAV. Choose YP3 Detail: Standard or Enhanced Detail for Lanczos scaling and gentle sharpening. Seconds must be 0-59. Trim times apply to all queued files and trimmed outputs include _clip in the filename.
    - YouTube: Search with All / Artist / Videos / Playlist filters (100+ results with Load More), preview, download, or export playlist ZIPs.
    - Spotify: Paste a public Spotify playlist link and select "Download Playlist ZIP". Tracks are listed and saved in playlist order.
