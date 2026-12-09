@@ -134,8 +134,8 @@ struct FFmpegService: Sendable {
         switch preset {
         case .yp3:
             let filter = yp3Detail == .enhanced
-                ? "transpose=1,scale=128:160:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=5:5:0.5:3:3:0.25"
-                : "transpose=1"
+                ? "scale=128:160:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=5:5:0.5:3:3:0.25"
+                : "scale=128:160"
             args.append(contentsOf: [
                 "-vf", filter,
                 "-sws_flags", "lanczos+accurate_rnd+full_chroma_int",
@@ -148,9 +148,6 @@ struct FFmpegService: Sendable {
                 "-ac", "2",
                 "-ar", "22050"
             ])
-            if yp3Detail == .standard {
-                args += ["-s", "128x160"]
-            }
         case .p360, .p480, .p720, .p1080, .p2160, .originalMP4:
             var filters: [String] = []
             if let rot = rotation.vfFilter {
@@ -208,7 +205,7 @@ struct FFmpegService: Sendable {
     }
 
     static func displayCommandString(inputName: String = "h2.mp4", outputName: String = "h2_yp3.avi") -> String {
-        "ffmpeg -i \(inputName) -vf \"transpose=1\" -vcodec mjpeg -q:v 1 -s 128x160 -r 20 -acodec pcm_s16le -ar 22050 \(outputName)"
+        "ffmpeg -i \(inputName) -vf \"scale=128:160\" -vcodec mjpeg -q:v 1 -r 20 -acodec pcm_s16le -ac 2 -ar 22050 \(outputName)"
     }
 
     static func probeDuration(ffprobeURL: URL?, inputURL: URL) async -> Double? {

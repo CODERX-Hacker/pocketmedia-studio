@@ -96,9 +96,9 @@ def build_ffmpeg_args(
     if trim_end is not None:
         args += ["-t", f"{max(0.0, trim_end - (trim_start or 0.0)):.3f}"]
     if preset == "YP3 (128x160 AVI)":
-        vf = "transpose=1"
+        vf = "scale=128:160:flags=lanczos+accurate_rnd+full_chroma_int"
         if yp3_detail == "Enhanced Detail":
-            vf += ",scale=128:160:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=5:5:0.5:3:3:0.25"
+            vf += ",unsharp=5:5:0.5:3:3:0.25"
         args += [
             "-vf", vf,
             "-sws_flags", "lanczos+accurate_rnd+full_chroma_int",
@@ -111,8 +111,6 @@ def build_ffmpeg_args(
             "-ac", "2",
             "-ar", "22050",
         ]
-        if yp3_detail == "Standard":
-            args += ["-s", "128x160"]
     elif preset == "Audio Only (MP3)":
         args += ["-vn", "-c:a", "libmp3lame", "-b:a", bitrate]
     elif preset == "Audio Only (M4A/AAC)":
