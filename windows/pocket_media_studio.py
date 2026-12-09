@@ -108,6 +108,7 @@ def build_ffmpeg_args(
             "-qmax", "1",
             "-r", "20",
             "-acodec", "pcm_s16le",
+            "-ac", "2",
             "-ar", "22050",
         ]
         if yp3_detail == "Standard":
@@ -396,9 +397,11 @@ class PocketMediaStudioApp:
         self.local_tab = ttk.Frame(self.notebook)
         self.yt_tab = ttk.Frame(self.notebook)
         self.sp_tab = ttk.Frame(self.notebook)
+        self.tools_tab = ttk.Frame(self.notebook)
         self.notebook.add(self.local_tab, text="From Computer")
         self.notebook.add(self.yt_tab, text="YouTube")
         self.notebook.add(self.sp_tab, text="Spotify")
+        self.notebook.add(self.tools_tab, text="Tools")
 
         self._build_local_tab()
         self.yt_widgets = self._build_online_tab(
@@ -407,6 +410,7 @@ class PocketMediaStudioApp:
         self.sp_widgets = self._build_online_tab(
             self.sp_tab, platform="spotify", query_var=self.sp_query_var, filter_var=self.sp_filter_var
         )
+        self._build_tools_tab()
 
         # Persistent Right-hand Downloads Sidebar
         hdr = ttk.Frame(right_pane, padding=(6, 4))
@@ -420,6 +424,60 @@ class PocketMediaStudioApp:
         self.queue_tree.column("item", width=175)
         self.queue_tree.column("state", width=110)
         self.queue_tree.pack(fill=tk.BOTH, expand=True, padx=4, pady=(0, 6))
+
+    def _build_tools_tab(self):
+        frame = ttk.Frame(self.tools_tab, padding=18)
+        frame.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(frame, text="MP4 Repair & Remux", font=("Segoe UI", 17, "bold")).pack(anchor=tk.W)
+        ttk.Label(frame, text="Repackage MKV or mislabeled videos as MP4 without re-encoding, or use the normal converter for H.264/AAC compatibility.", wraplength=760, foreground="#65738A").pack(anchor=tk.W, pady=(4, 14))
+        row = ttk.Frame(frame); row.pack(fill=tk.X)
+        self.remux_input_var = tk.StringVar()
+        ttk.Entry(row, textvariable=self.remux_input_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        ttk.Button(row, text="Choose Video…", command=self._choose_remux_input).pack(side=tk.LEFT)
+        row2 = ttk.Frame(frame); row2.pack(fill=tk.X, pady=(10, 0))
+        self.remux_output_var = tk.StringVar()
+        ttk.Entry(row2, textvariable=self.remux_output_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        ttk.Button(row2, text="Output…", command=self._choose_remux_output).pack(side=tk.LEFT)
+        self.remux_status = tk.StringVar(value="Select a source and output path.")
+        ttk.Label(frame, textvariable=self.remux_status, foreground="#3157D5", wraplength=760).pack(anchor=tk.W, pady=12)
+        actions = ttk.Frame(frame); actions.pack(fill=tk.X, pady=(4, 20))
+        ttk.Button(actions, text="Create MP4 · Copy Streams", style="Accent.TButton", command=self._run_remux).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(actions, text="MP3 Name Fixer…", command=self._launch_mp3_fixer).pack(side=tk.LEFT)
+        ttk.Label(frame, text="The MP3 Name Fixer scans all folders, previews proposed names and collision warnings, and applies only selected renames. Its complete guide is in the bundled MP3-Name-Fixer folder.", wraplength=760, foreground="#65738A").pack(anchor=tk.W)
+
+    def _choose_remux_input(self):
+        path = filedialog.askopenfilename(title="Choose video to remux", filetypes=[("Video files", "*.mkv *.mp4 *.mov *.avi *.webm *.m4v"), ("All files", "*.*")])
+        if path:
+            self.remux_input_var.set(path)
+            self.remux_output_var.set(str(Path(path).with_name(Path(path).stem + "_Fixed.mp4")))
+
+    def _choose_remux_output(self):
+        path = filedialog.asksaveasfilename(title="Save MP4 as", defaultextension=".mp4", filetypes=[("MP4 Video", "*.mp4")])
+        if path: self.remux_output_var.set(path)
+
+    def _run_remux(self):
+        source, output = self.remux_input_var.get().strip(), self.remux_output_var.get().strip()
+        if not self.ffmpeg_bin or not Path(source).is_file() or not output:
+            messagebox.showerror("Choose Files", "Choose a valid input video and output MP4 first."); return
+        self.remux_status.set("Remuxing streams without re-encoding…")
+        def worker():
+            args = [self.ffmpeg_bin, "-y", "-i", source, "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-movflags", "+faststart", output]
+            result = subprocess.run(args, capture_output=True, text=True, creationflags=subprocess_flags())
+            def finish():
+                if result.returncode == 0: self.remux_status.set(f"MP4 created: {output}")
+                else:
+                    self.remux_status.set("Stream copy failed. Use From Computer → MP4 format to re-encode unsupported codecs.")
+                    messagebox.showerror("Remux Failed", (result.stderr or "FFmpeg could not remux this file.")[-1800:])
+            self.root.after(0, finish)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _launch_mp3_fixer(self):
+        script = self._resource_path("MP3-Name-Fixer") / "web_ui.py"
+        if not script.exists():
+            messagebox.showerror("MP3 Name Fixer Missing", "The fixer files are missing from this setup bundle."); return
+        try:
+            subprocess.Popen([sys.executable, "-u", str(script)], cwd=str(script.parent), creationflags=subprocess_flags())
+        except Exception as exc: messagebox.showerror("Could Not Launch Fixer", str(exc))
 
     def _update_yp3_detail_control(self):
         state = "readonly" if self.preset_var.get() == PRESETS[0] else "disabled"
@@ -714,11 +772,10 @@ class PocketMediaStudioApp:
                     self._append_local_file(p)
 
     def _append_local_file(self, path: Path):
-        if path in self.local_files:
-            return
         self.local_files.append(path)
-        key = str(path)
+        key = f"{path}::{uuid.uuid4()}"
         config = {
+            "source": path,
             "output_name": path.stem,
             "preset": self.preset_var.get(),
             "bitrate": self.bitrate_var.get(),
@@ -745,7 +802,7 @@ class PocketMediaStudioApp:
         sel = self.local_tree.selection()
         if not sel:
             return
-        path = sel[0]
+        path = str(self.local_jobs[sel[0]]["source"])
         if self.ffplay_bin:
             subprocess.Popen([self.ffplay_bin, "-autoexit", path], creationflags=subprocess_flags())
         elif os.name == "nt":
@@ -757,14 +814,14 @@ class PocketMediaStudioApp:
             return
         out_dir = Path(self.output_dir_var.get())
         out_dir.mkdir(parents=True, exist_ok=True)
-        pending = [Path(key) for key in self.local_tree.get_children() if key not in self.local_active_paths and self.local_tree.set(key, "status") != "Converting..."]
+        pending = [key for key in self.local_tree.get_children() if key not in self.local_active_paths and self.local_tree.set(key, "status") != "Converting..."]
         if not pending:
             return
         self.convert_local_button.configure(state=tk.DISABLED)
 
-        for path in pending:
-            key = str(path)
+        for key in pending:
             config = dict(self.local_jobs[key])
+            path = Path(config["source"])
             out_path = out_dir / self._local_output_name(path, config)
             self.local_active_paths.add(key)
             self.local_tree.set(key, "status", "Converting...")

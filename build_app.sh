@@ -27,6 +27,11 @@ fi
 if [ -f "$ROOT_DIR/assets/logo.png" ]; then
     cp "$ROOT_DIR/assets/logo.png" "$RESOURCES_DIR/logo.png"
 fi
+if [ -d "$ROOT_DIR/MP3-Name-Fixer" ]; then
+    mkdir -p "$RESOURCES_DIR/MP3-Name-Fixer"
+    cp "$ROOT_DIR/MP3-Name-Fixer/"*.py "$RESOURCES_DIR/MP3-Name-Fixer/"
+    cp "$ROOT_DIR/MP3-Name-Fixer/README.md" "$RESOURCES_DIR/MP3-Name-Fixer/README.md"
+fi
 
 cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -50,9 +55,9 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.1.0</string>
+    <string>2.2.0</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>4</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

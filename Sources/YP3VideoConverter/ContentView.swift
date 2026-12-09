@@ -7,6 +7,8 @@ struct ContentView: View {
     @Bindable var viewModel: ConverterViewModel
     @State private var isDropTargeted = false
     @State private var showGuideSheet = false
+    @State private var showMusicCleanup = false
+    @State private var showMP4Repair = false
     @State private var isLaunchScreenVisible = true
     @State private var editingVideo: VideoJob?
     @AppStorage("hasSeenQuickStartGuide") private var hasSeenQuickStartGuide = false
@@ -66,6 +68,10 @@ struct ContentView: View {
         .sheet(isPresented: $showGuideSheet) {
             QuickStartGuideSheet(hasSeenGuide: $hasSeenQuickStartGuide)
         }
+        .sheet(isPresented: $showMusicCleanup) {
+            MusicLibraryCleanupView()
+        }
+        .sheet(isPresented: $showMP4Repair) { MP4RepairView() }
         .onAppear {
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 950_000_000)
@@ -196,6 +202,24 @@ struct ContentView: View {
         .background(Color.accentColor.opacity(0.045))
     }
 
+    private func launchMP3NameFixer() {
+        guard let script = Bundle.main.resourceURL?.appendingPathComponent("MP3-Name-Fixer/web_ui.py") else { return }
+        let python = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"].first { FileManager.default.isExecutableFile(atPath: $0) }
+        guard let python else {
+            NSWorkspace.shared.open(Bundle.main.resourceURL!.appendingPathComponent("MP3-Name-Fixer/README.md"))
+            return
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: python)
+        process.arguments = ["-u", script.path]
+        process.currentDirectoryURL = script.deletingLastPathComponent()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch {
+            NSWorkspace.shared.open(Bundle.main.resourceURL!.appendingPathComponent("MP3-Name-Fixer/README.md"))
+        }
+    }
+
     private var headerView: some View {
         HStack(spacing: 14) {
             if let logoURL = Bundle.main.url(forResource: "logo", withExtension: "png"),
@@ -236,6 +260,26 @@ struct ContentView: View {
             }
             .buttonStyle(.bordered)
             .help("Open Quick Start Guide")
+
+            Button {
+                showMusicCleanup = true
+            } label: {
+                Label("Music Cleanup", systemImage: "music.note.list")
+            }
+            .buttonStyle(.bordered)
+            .help("Scan a music volume and preview clean song filenames")
+
+            Button { launchMP3NameFixer() } label: {
+                Label("MP3 Name Fixer", systemImage: "textformat.abc")
+            }
+            .buttonStyle(.bordered)
+            .help("Open the bundled MP3 Name Fixer")
+
+            Button { showMP4Repair = true } label: {
+                Label("MP4 Repair", systemImage: "arrow.triangle.2.circlepath.video")
+            }
+            .buttonStyle(.bordered)
+            .help("Remux or encode a video as MP4")
 
             ffmpegStatusBadge
         }

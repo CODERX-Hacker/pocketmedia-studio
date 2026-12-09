@@ -145,6 +145,7 @@ struct FFmpegService: Sendable {
                 "-qmax", "1",
                 "-r", "20",
                 "-acodec", "pcm_s16le",
+                "-ac", "2",
                 "-ar", "22050"
             ])
             if yp3Detail == .standard {

@@ -29,6 +29,10 @@ PocketMedia Studio is a native desktop media converter and downloader for **macO
 - Click the **Preview** button on any video to watch it at original resolution with full playback controls.
 - Open **Options** on any queued video to set that video’s output name, format, quality, and clip range. Choose the full video, a start-to-end range, a start time through the end, or the beginning through an end time. Enter minutes and seconds (seconds must be 0–59); trimmed files get a `_clip` filename suffix. Up to 10 conversions can run at once.
 
+### MP4 Repair & MP3 Name Fixer
+- Use **MP4 Repair** to remux MKV or mislabeled files into MP4 without re-encoding. If the streams are incompatible with MP4, use the regular MP4 conversion presets to re-encode.
+- Use **MP3 Name Fixer** to scan a drive, review downloader-label removals and singer/title filename order, check conflicts, then apply chosen changes. The full guide is bundled with the app.
+
 ### 2. YouTube
 - Use the **Filter** bar (**All**, **Artist**, **Videos**, **Playlist**) to search for videos, songs, artists, or playlists.
 - Returns up to **100** results per batch, with a **Load More (+100)** button at the bottom to keep loading more results.

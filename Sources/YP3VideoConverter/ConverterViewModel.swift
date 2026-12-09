@@ -236,14 +236,10 @@ final class ConverterViewModel {
             return
         }
 
-        let existingPaths = Set(jobs.map { $0.inputURL.standardizedFileURL.path })
         var newlyAdded: [VideoJob] = []
 
         for url in expanded {
             let normalized = url.standardizedFileURL
-            if existingPaths.contains(normalized.path) {
-                continue
-            }
             let attrs = try? FileManager.default.attributesOfItem(atPath: normalized.path)
             let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
             let job = VideoJob(
@@ -261,7 +257,7 @@ final class ConverterViewModel {
         }
 
         if newlyAdded.isEmpty {
-            statusMessage = "Selected videos are already in the queue."
+            statusMessage = "No videos were added."
         } else {
             statusMessage = "Added \(newlyAdded.count) video\(newlyAdded.count == 1 ? "" : "s")."
             let probeURL = ffprobeURL
