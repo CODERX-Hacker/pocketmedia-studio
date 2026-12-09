@@ -171,15 +171,12 @@ class PocketMediaStudioApp:
         self.bitrate_var = tk.StringVar(value="192k")
         self.fps_var = tk.StringVar(value=FPS_OPTIONS[0])
         self.output_dir_var = tk.StringVar(value=str(Path.home() / "Downloads" / "PocketMedia"))
-        self.trim_mode_var = tk.StringVar(value=TRIM_MODES[0])
-        self.trim_start_min_var = tk.StringVar(value="0")
-        self.trim_start_sec_var = tk.StringVar(value="0")
-        self.trim_end_min_var = tk.StringVar(value="0")
-        self.trim_end_sec_var = tk.StringVar(value="30")
-
         self.local_files: list[Path] = []
+        self.local_jobs: dict[str, dict] = {}
+        self.local_active_paths: set[str] = set()
         self.thumb_cache: dict[str, object] = {}
         self.download_executor = ThreadPoolExecutor(max_workers=2)
+        self.local_executor = ThreadPoolExecutor(max_workers=10)
 
         # Separate state for YouTube & Spotify tabs
         self.yt_query_var = tk.StringVar()
@@ -434,87 +431,202 @@ class PocketMediaStudioApp:
         ttk.Button(bar, text="Add Videos...", command=self.add_local_videos).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(bar, text="Add Folder...", command=self.add_local_folder).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(bar, text="Preview Selected", command=self.preview_selected_local).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(bar, text="Video Options...", command=self.edit_selected_local_options).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(bar, text="Clear List", command=self.clear_local).pack(side=tk.LEFT)
-        ttk.Button(bar, text="Convert All", style="Accent.TButton", command=self.convert_local_all).pack(side=tk.RIGHT)
+        self.convert_local_button = ttk.Button(bar, text="Convert All · 10 slots", style="Accent.TButton", command=self.convert_local_all)
+        self.convert_local_button.pack(side=tk.RIGHT)
+        ttk.Label(self.local_tab, text="Use Video Options on each row to set its own format, clip range, and output name. Up to 10 conversions run at once.", foreground="#65738A").pack(anchor=tk.W, padx=10, pady=(0, 5))
 
-        trim_bar = ttk.LabelFrame(self.local_tab, text="Trim clip · min:sec", padding=(8, 6))
-        trim_bar.pack(fill=tk.X, padx=8, pady=(0, 6))
-        ttk.Combobox(trim_bar, textvariable=self.trim_mode_var, values=TRIM_MODES, state="readonly", width=25).pack(side=tk.LEFT, padx=(0, 10))
-        ttk.Label(trim_bar, text="From").pack(side=tk.LEFT)
-        self.trim_start_min_entry = ttk.Entry(trim_bar, textvariable=self.trim_start_min_var, width=4)
-        self.trim_start_min_entry.pack(side=tk.LEFT, padx=(5, 2))
-        ttk.Label(trim_bar, text="min :").pack(side=tk.LEFT)
-        self.trim_start_sec_entry = ttk.Entry(trim_bar, textvariable=self.trim_start_sec_var, width=4)
-        self.trim_start_sec_entry.pack(side=tk.LEFT, padx=(2, 4))
-        ttk.Label(trim_bar, text="sec").pack(side=tk.LEFT, padx=(0, 12))
-        ttk.Label(trim_bar, text="To").pack(side=tk.LEFT)
-        self.trim_end_min_entry = ttk.Entry(trim_bar, textvariable=self.trim_end_min_var, width=4)
-        self.trim_end_min_entry.pack(side=tk.LEFT, padx=(5, 2))
-        ttk.Label(trim_bar, text="min :").pack(side=tk.LEFT)
-        self.trim_end_sec_entry = ttk.Entry(trim_bar, textvariable=self.trim_end_sec_var, width=4)
-        self.trim_end_sec_entry.pack(side=tk.LEFT, padx=(2, 4))
-        ttk.Label(trim_bar, text="sec").pack(side=tk.LEFT)
-        ttk.Label(trim_bar, text="Applies to all pending videos", foreground="#666666").pack(side=tk.RIGHT, padx=(10, 0))
-        self.trim_mode_var.trace_add("write", lambda *_: self._update_trim_controls())
-        self.preset_var.trace_add("write", lambda *_: self._refresh_local_output_names())
-        self.trim_mode_var.trace_add("write", lambda *_: self._refresh_local_output_names())
-        self._update_trim_controls()
-
-        cols = ("file", "output", "status")
+        cols = ("file", "clip", "format", "output", "status", "options")
         self.local_tree = ttk.Treeview(self.local_tab, columns=cols, show="headings")
         self.local_tree.heading("file", text="Source File")
+        self.local_tree.heading("clip", text="Clip")
+        self.local_tree.heading("format", text="Format")
         self.local_tree.heading("output", text="Output File")
         self.local_tree.heading("status", text="Status")
+        self.local_tree.heading("options", text="Options")
         self.local_tree.tag_configure("new-row", background="#E4ECFF")
-        self.local_tree.column("file", width=320)
-        self.local_tree.column("output", width=320)
-        self.local_tree.column("status", width=140)
+        self.local_tree.column("file", width=210)
+        self.local_tree.column("clip", width=130)
+        self.local_tree.column("format", width=145)
+        self.local_tree.column("output", width=230)
+        self.local_tree.column("status", width=100)
+        self.local_tree.column("options", width=76, anchor=tk.CENTER, stretch=False)
         self.local_tree.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
+        self.local_tree.bind("<Double-1>", self._on_local_tree_double_click)
+        self.local_tree.bind("<ButtonRelease-1>", self._on_local_tree_click)
 
-    def _update_trim_controls(self):
-        mode = self.trim_mode_var.get()
-        start_state = "normal" if mode in (TRIM_MODES[1], TRIM_MODES[2]) else "disabled"
-        end_state = "normal" if mode in (TRIM_MODES[1], TRIM_MODES[3]) else "disabled"
-        self.trim_start_min_entry.configure(state=start_state)
-        self.trim_start_sec_entry.configure(state=start_state)
-        self.trim_end_min_entry.configure(state=end_state)
-        self.trim_end_sec_entry.configure(state=end_state)
+    def _on_local_tree_double_click(self, event):
+        if self.local_tree.identify_column(event.x) != "#6":
+            self.edit_selected_local_options()
 
-    def _trim_bounds(self) -> tuple[float | None, float | None]:
-        mode = self.trim_mode_var.get()
+    def _on_local_tree_click(self, event):
+        row = self.local_tree.identify_row(event.y)
+        column = self.local_tree.identify_column(event.x)
+        if row and column == "#6":
+            self.local_tree.selection_set(row)
+            self.root.after(1, self.edit_selected_local_options)
+
+    @staticmethod
+    def _format_local_time(seconds: float | None) -> str:
+        if seconds is None:
+            return "End"
+        total = max(0, int(seconds))
+        return f"{total // 60}:{total % 60:02d}"
+
+    def _local_clip_label(self, config: dict) -> str:
+        mode = config["trim_mode"]
         if mode == TRIM_MODES[0]:
-            return None, None
-        def read_time(minute_raw: str, second_raw: str, label: str) -> float:
-            try:
-                minute = int(minute_raw)
-                second = int(second_raw)
-            except ValueError as exc:
-                raise ValueError(f"Enter {label} as minutes and seconds.") from exc
-            if minute < 0 or not 0 <= second < 60:
-                raise ValueError("Minutes must be zero or greater and seconds must be between 0 and 59.")
-            return minute * 60 + second
+            return "Full video"
+        start, end = config.get("trim_start"), config.get("trim_end")
         if mode == TRIM_MODES[1]:
-            start = read_time(self.trim_start_min_var.get(), self.trim_start_sec_var.get(), "start")
-            end = read_time(self.trim_end_min_var.get(), self.trim_end_sec_var.get(), "end")
-            if end <= start:
-                raise ValueError("End time must be greater than start time.")
-            return start, end
+            return f"{self._format_local_time(start)} → {self._format_local_time(end)}"
         if mode == TRIM_MODES[2]:
-            start = read_time(self.trim_start_min_var.get(), self.trim_start_sec_var.get(), "start")
-            return start, None
-        end = read_time(self.trim_end_min_var.get(), self.trim_end_sec_var.get(), "end")
-        if end <= 0:
-            raise ValueError("End time must be greater than zero.")
-        return 0.0, end
+            return f"{self._format_local_time(start)} → End"
+        return f"Start → {self._format_local_time(end)}"
 
-    def _refresh_local_output_names(self):
-        if not hasattr(self, "local_tree"):
+    def _local_output_name(self, path: Path, config: dict) -> str:
+        suffix, ext = preset_suffix_and_ext(config["preset"])
+        clip = "_clip" if config["trim_mode"] != TRIM_MODES[0] else ""
+        base = sanitize_filename(config.get("output_name", "").strip(), path.stem)
+        return f"{base}{clip}{suffix}.{ext}"
+
+    def _refresh_local_row(self, path: Path):
+        key = str(path)
+        if not self.local_tree.exists(key):
             return
-        suffix, ext = preset_suffix_and_ext(self.preset_var.get())
-        clip_suffix = "_clip" if self.trim_mode_var.get() != TRIM_MODES[0] else ""
-        for path in self.local_files:
-            if self.local_tree.exists(str(path)):
-                self.local_tree.set(str(path), "output", f"{path.stem}{clip_suffix}{suffix}.{ext}")
+        config = self.local_jobs[key]
+        self.local_tree.item(key, values=(path.name, self._local_clip_label(config), config["preset"], self._local_output_name(path, config), self.local_tree.set(key, "status"), "Edit…"))
+
+    def edit_selected_local_options(self):
+        selection = self.local_tree.selection()
+        if not selection:
+            messagebox.showinfo("Select a Video", "Select one video row first.")
+            return
+        key = selection[0]
+        if key in self.local_active_paths:
+            messagebox.showinfo("Conversion Running", "Wait for this video to finish before changing its options.")
+            return
+        path = Path(key)
+        current = dict(self.local_jobs[key])
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Video Options")
+        dlg.geometry("520x550")
+        dlg.transient(self.root)
+        dlg.grab_set()
+        frame = ttk.Frame(dlg, padding=18)
+        frame.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(frame, text=path.name, font=("Segoe UI", 12, "bold"), wraplength=470).pack(anchor=tk.W, pady=(0, 14))
+
+        name_var = tk.StringVar(value=current["output_name"])
+        format_var = tk.StringVar(value=current["preset"])
+        mode_var = tk.StringVar(value=current["trim_mode"])
+        bitrate_var = tk.StringVar(value=current["bitrate"])
+        fps_var = tk.StringVar(value=current["fps"])
+        detail_var = tk.StringVar(value=current["yp3_detail"])
+        start_value = current.get("trim_start")
+        end_value = current.get("trim_end")
+        start_min_var = tk.StringVar(value=str(int(start_value or 0) // 60))
+        start_sec_var = tk.StringVar(value=str(int(start_value or 0) % 60))
+        end_min_var = tk.StringVar(value=str(int(end_value if end_value is not None else 30) // 60))
+        end_sec_var = tk.StringVar(value=str(int(end_value if end_value is not None else 30) % 60))
+
+        name_box = ttk.LabelFrame(frame, text="Output name", padding=9)
+        name_box.pack(fill=tk.X, pady=(0, 10))
+        ttk.Entry(name_box, textvariable=name_var).pack(fill=tk.X)
+        ttk.Label(name_box, text="The selected format adds the file extension automatically.", foreground="#65738A").pack(anchor=tk.W, pady=(5, 0))
+
+        format_box = ttk.LabelFrame(frame, text="Format and quality", padding=9)
+        format_box.pack(fill=tk.X, pady=(0, 10))
+        ttk.Label(format_box, text="Format").grid(row=0, column=0, sticky=tk.W, padx=(0, 8), pady=4)
+        ttk.Combobox(format_box, textvariable=format_var, values=PRESETS, state="readonly", width=28).grid(row=0, column=1, sticky=tk.EW, pady=4)
+        ttk.Label(format_box, text="YP3 detail").grid(row=1, column=0, sticky=tk.W, padx=(0, 8), pady=4)
+        detail_combo = ttk.Combobox(format_box, textvariable=detail_var, values=("Standard", "Enhanced Detail"), state="readonly", width=18)
+        detail_combo.grid(row=1, column=1, sticky=tk.W, pady=4)
+        ttk.Label(format_box, text="Frame rate").grid(row=2, column=0, sticky=tk.W, padx=(0, 8), pady=4)
+        ttk.Combobox(format_box, textvariable=fps_var, values=FPS_OPTIONS, state="readonly", width=18).grid(row=2, column=1, sticky=tk.W, pady=4)
+        ttk.Label(format_box, text="Audio bitrate").grid(row=3, column=0, sticky=tk.W, padx=(0, 8), pady=4)
+        ttk.Combobox(format_box, textvariable=bitrate_var, values=BITRATES, state="readonly", width=18).grid(row=3, column=1, sticky=tk.W, pady=4)
+        format_box.columnconfigure(1, weight=1)
+
+        trim_box = ttk.LabelFrame(frame, text="Clip range · minutes and seconds", padding=9)
+        trim_box.pack(fill=tk.X, pady=(0, 10))
+        ttk.Combobox(trim_box, textvariable=mode_var, values=TRIM_MODES, state="readonly", width=25).pack(anchor=tk.W, pady=(0, 8))
+        time_row = ttk.Frame(trim_box)
+        time_row.pack(anchor=tk.W)
+        ttk.Label(time_row, text="From").grid(row=0, column=0, padx=(0, 5))
+        start_min_entry = ttk.Entry(time_row, textvariable=start_min_var, width=5)
+        start_min_entry.grid(row=0, column=1)
+        ttk.Label(time_row, text="min :").grid(row=0, column=2, padx=3)
+        start_sec_entry = ttk.Entry(time_row, textvariable=start_sec_var, width=5)
+        start_sec_entry.grid(row=0, column=3)
+        ttk.Label(time_row, text="sec").grid(row=0, column=4, padx=(3, 14))
+        ttk.Label(time_row, text="To").grid(row=0, column=5, padx=(0, 5))
+        end_min_entry = ttk.Entry(time_row, textvariable=end_min_var, width=5)
+        end_min_entry.grid(row=0, column=6)
+        ttk.Label(time_row, text="min :").grid(row=0, column=7, padx=3)
+        end_sec_entry = ttk.Entry(time_row, textvariable=end_sec_var, width=5)
+        end_sec_entry.grid(row=0, column=8)
+        ttk.Label(time_row, text="sec").grid(row=0, column=9, padx=(3, 0))
+
+        preview_var = tk.StringVar()
+        ttk.Label(frame, textvariable=preview_var, foreground="#3157D5", font=("Segoe UI", 9, "bold"), wraplength=470).pack(anchor=tk.W, pady=(0, 10))
+
+        def update_controls(*_args):
+            mode = mode_var.get()
+            start_state = "normal" if mode in (TRIM_MODES[1], TRIM_MODES[2]) else "disabled"
+            end_state = "normal" if mode in (TRIM_MODES[1], TRIM_MODES[3]) else "disabled"
+            for widget in (start_min_entry, start_sec_entry): widget.configure(state=start_state)
+            for widget in (end_min_entry, end_sec_entry): widget.configure(state=end_state)
+            detail_combo.configure(state="readonly" if format_var.get() == PRESETS[0] else "disabled")
+            preview_var.set("Output: " + self._local_output_name(path, {"output_name": name_var.get(), "preset": format_var.get(), "trim_mode": mode}))
+
+        for variable in (mode_var, format_var, name_var):
+            variable.trace_add("write", update_controls)
+        update_controls()
+
+        def save_options():
+            def read_time(minute_raw: str, second_raw: str, label: str) -> float:
+                try:
+                    minute, second = int(minute_raw), int(second_raw)
+                except ValueError as exc:
+                    raise ValueError(f"Enter {label} as minutes and seconds.") from exc
+                if minute < 0 or not 0 <= second < 60:
+                    raise ValueError("Minutes must be zero or greater and seconds must be between 0 and 59.")
+                return minute * 60 + second
+            mode = mode_var.get()
+            try:
+                if mode == TRIM_MODES[0]:
+                    trim_start, trim_end = None, None
+                elif mode == TRIM_MODES[1]:
+                    trim_start = read_time(start_min_var.get(), start_sec_var.get(), "start")
+                    trim_end = read_time(end_min_var.get(), end_sec_var.get(), "end")
+                    if trim_end <= trim_start:
+                        raise ValueError("End time must be greater than start time.")
+                elif mode == TRIM_MODES[2]:
+                    trim_start = read_time(start_min_var.get(), start_sec_var.get(), "start")
+                    trim_end = None
+                else:
+                    trim_start = 0.0
+                    trim_end = read_time(end_min_var.get(), end_sec_var.get(), "end")
+                    if trim_end <= 0:
+                        raise ValueError("End time must be greater than zero.")
+            except ValueError as exc:
+                messagebox.showerror("Check Clip Range", str(exc), parent=dlg)
+                return
+            safe_name = sanitize_filename(name_var.get().strip(), path.stem)
+            self.local_jobs[key] = {
+                "output_name": safe_name, "preset": format_var.get(), "bitrate": bitrate_var.get(),
+                "fps": fps_var.get(), "yp3_detail": detail_var.get(), "trim_mode": mode,
+                "trim_start": trim_start, "trim_end": trim_end,
+            }
+            self._refresh_local_row(path)
+            dlg.destroy()
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill=tk.X, side=tk.BOTTOM, pady=(8, 0))
+        ttk.Button(buttons, text="Cancel", command=dlg.destroy).pack(side=tk.RIGHT)
+        ttk.Button(buttons, text="Save Options", style="Accent.TButton", command=save_options).pack(side=tk.RIGHT, padx=(0, 8))
 
     def _build_online_tab(self, parent: ttk.Frame, platform: str, query_var: tk.StringVar, filter_var: tk.StringVar) -> dict:
         top = ttk.Frame(parent, padding=8)
@@ -605,14 +717,27 @@ class PocketMediaStudioApp:
         if path in self.local_files:
             return
         self.local_files.append(path)
-        suffix, ext = preset_suffix_and_ext(self.preset_var.get())
-        clip_suffix = "_clip" if self.trim_mode_var.get() != TRIM_MODES[0] else ""
-        out_name = f"{path.stem}{clip_suffix}{suffix}.{ext}"
-        self.local_tree.insert("", tk.END, iid=str(path), values=(path.name, out_name, "Pending"))
-        self._flash_tree_row(self.local_tree, str(path))
+        key = str(path)
+        config = {
+            "output_name": path.stem,
+            "preset": self.preset_var.get(),
+            "bitrate": self.bitrate_var.get(),
+            "fps": self.fps_var.get(),
+            "yp3_detail": self.yp3_detail_var.get(),
+            "trim_mode": TRIM_MODES[0],
+            "trim_start": None,
+            "trim_end": None,
+        }
+        self.local_jobs[key] = config
+        self.local_tree.insert("", tk.END, iid=key, values=(path.name, "Full video", config["preset"], self._local_output_name(path, config), "Pending", "Edit…"))
+        self._flash_tree_row(self.local_tree, key)
 
     def clear_local(self):
+        if self.local_active_paths:
+            messagebox.showinfo("Conversion Running", "Wait for the active videos to finish before clearing the list.")
+            return
         self.local_files.clear()
+        self.local_jobs.clear()
         for item in self.local_tree.get_children():
             self.local_tree.delete(item)
 
@@ -632,29 +757,37 @@ class PocketMediaStudioApp:
             return
         out_dir = Path(self.output_dir_var.get())
         out_dir.mkdir(parents=True, exist_ok=True)
-        preset = self.preset_var.get()
-        bitrate = self.bitrate_var.get()
-        fps = self.fps_var.get()
-        yp3_detail = self.yp3_detail_var.get()
-        try:
-            trim_start, trim_end = self._trim_bounds()
-        except ValueError as exc:
-            messagebox.showerror("Invalid Trim Range", str(exc))
+        pending = [Path(key) for key in self.local_tree.get_children() if key not in self.local_active_paths and self.local_tree.set(key, "status") != "Converting..."]
+        if not pending:
             return
-        suffix, ext = preset_suffix_and_ext(preset)
-        clip_suffix = "_clip" if trim_start is not None or trim_end is not None else ""
+        self.convert_local_button.configure(state=tk.DISABLED)
 
-        for path in list(self.local_files):
-            out_path = out_dir / f"{path.stem}{clip_suffix}{suffix}.{ext}"
-            self.local_tree.set(str(path), "status", "Converting...")
+        for path in pending:
+            key = str(path)
+            config = dict(self.local_jobs[key])
+            out_path = out_dir / self._local_output_name(path, config)
+            self.local_active_paths.add(key)
+            self.local_tree.set(key, "status", "Converting...")
 
-            def worker(src=path, dst=out_path):
-                args = build_ffmpeg_args(self.ffmpeg_bin, str(src), str(dst), preset, bitrate, fps, trim_start, trim_end, yp3_detail)
-                proc = subprocess.run(args, capture_output=True, creationflags=subprocess_flags())
-                status = "Done" if proc.returncode == 0 else "Failed"
-                self.root.after(0, lambda: self.local_tree.set(str(src), "status", status))
+            def worker(src=path, dst=out_path, options=config, row=key):
+                args = build_ffmpeg_args(
+                    self.ffmpeg_bin, str(src), str(dst), options["preset"], options["bitrate"],
+                    options["fps"], options.get("trim_start"), options.get("trim_end"), options["yp3_detail"]
+                )
+                try:
+                    proc = subprocess.run(args, capture_output=True, creationflags=subprocess_flags())
+                    result = "Done" if proc.returncode == 0 else "Failed"
+                except Exception:
+                    result = "Failed"
+                def finish():
+                    if self.local_tree.exists(row):
+                        self.local_tree.set(row, "status", result)
+                    self.local_active_paths.discard(row)
+                    if not self.local_active_paths:
+                        self.convert_local_button.configure(state=tk.NORMAL)
+                self.root.after(0, finish)
 
-            self.download_executor.submit(worker)
+            self.local_executor.submit(worker)
 
     def perform_search(self, platform: str):
         query = (self.yt_query_var if platform == "youtube" else self.sp_query_var).get().strip()

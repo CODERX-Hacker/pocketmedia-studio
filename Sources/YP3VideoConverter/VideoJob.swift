@@ -30,6 +30,18 @@ struct VideoJob: Identifiable, Equatable, Sendable {
     var durationSeconds: Double?
     var status: JobStatus
     var logOutput: String
+    var outputBaseName: String
+    var preset: ConversionPreset
+    var audioBitrate: AudioBitrate
+    var quality: VideoQuality
+    var yp3Detail: YP3DetailMode
+    var rotation: VideoRotation
+    var frameRate: VideoFrameRate
+    var trimMode: VideoTrimMode
+    var trimStartMinute: Int
+    var trimStartSecond: Int
+    var trimEndMinute: Int
+    var trimEndSecond: Int
 
     init(
         id: UUID = UUID(),
@@ -37,7 +49,19 @@ struct VideoJob: Identifiable, Equatable, Sendable {
         inputSizeBytes: Int64,
         durationSeconds: Double? = nil,
         status: JobStatus = .pending,
-        logOutput: String = ""
+        logOutput: String = "",
+        outputBaseName: String? = nil,
+        preset: ConversionPreset = .yp3,
+        audioBitrate: AudioBitrate = .k192,
+        quality: VideoQuality = .high,
+        yp3Detail: YP3DetailMode = .standard,
+        rotation: VideoRotation = .none,
+        frameRate: VideoFrameRate = .original,
+        trimMode: VideoTrimMode = .fullVideo,
+        trimStartMinute: Int = 0,
+        trimStartSecond: Int = 0,
+        trimEndMinute: Int = 0,
+        trimEndSecond: Int = 30
     ) {
         self.id = id
         self.inputURL = inputURL
@@ -45,6 +69,18 @@ struct VideoJob: Identifiable, Equatable, Sendable {
         self.durationSeconds = durationSeconds
         self.status = status
         self.logOutput = logOutput
+        self.outputBaseName = outputBaseName ?? inputURL.deletingPathExtension().lastPathComponent
+        self.preset = preset
+        self.audioBitrate = audioBitrate
+        self.quality = quality
+        self.yp3Detail = yp3Detail
+        self.rotation = rotation
+        self.frameRate = frameRate
+        self.trimMode = trimMode
+        self.trimStartMinute = trimStartMinute
+        self.trimStartSecond = trimStartSecond
+        self.trimEndMinute = trimEndMinute
+        self.trimEndSecond = trimEndSecond
     }
 
     var fileName: String {
@@ -56,7 +92,43 @@ struct VideoJob: Identifiable, Equatable, Sendable {
     }
 
     var outputFileName: String {
-        "\(baseName)_yp3.avi"
+        let cleanedName = outputBaseName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "[/\\\\:*?\"<>|]", with: "_", options: .regularExpression)
+        let safeName = cleanedName.isEmpty ? baseName : cleanedName
+        let clipSuffix = trimMode == .fullVideo ? "" : "_clip"
+        return preset.outputFileName(forBaseName: safeName + clipSuffix)
+    }
+
+    var trimBounds: (start: Double?, end: Double?)? {
+        let start = Double(trimStartMinute * 60 + trimStartSecond)
+        let end = Double(trimEndMinute * 60 + trimEndSecond)
+        let validStart = trimStartMinute >= 0 && (0..<60).contains(trimStartSecond)
+        let validEnd = trimEndMinute >= 0 && (0..<60).contains(trimEndSecond)
+        switch trimMode {
+        case .fullVideo:
+            return (nil, nil)
+        case .betweenTimes:
+            guard validStart, validEnd, end > start else { return nil }
+            return (start, end)
+        case .fromTimeToEnd:
+            guard validStart else { return nil }
+            return (start, nil)
+        case .startToTime:
+            guard validEnd, end > 0 else { return nil }
+            return (0, end)
+        }
+    }
+
+    var trimSummary: String {
+        let start = Double(trimStartMinute * 60 + trimStartSecond)
+        let end = Double(trimEndMinute * 60 + trimEndSecond)
+        switch trimMode {
+        case .fullVideo: return "Full video"
+        case .betweenTimes: return "\(VideoFormatSupport.formatDuration(start)) → \(VideoFormatSupport.formatDuration(end))"
+        case .fromTimeToEnd: return "\(VideoFormatSupport.formatDuration(start)) → End"
+        case .startToTime: return "Start → \(VideoFormatSupport.formatDuration(end))"
+        }
     }
 }
 

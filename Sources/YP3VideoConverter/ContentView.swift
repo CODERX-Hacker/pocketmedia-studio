@@ -8,6 +8,7 @@ struct ContentView: View {
     @State private var isDropTargeted = false
     @State private var showGuideSheet = false
     @State private var isLaunchScreenVisible = true
+    @State private var editingVideo: VideoJob?
     @AppStorage("hasSeenQuickStartGuide") private var hasSeenQuickStartGuide = false
 
     var body: some View {
@@ -18,7 +19,7 @@ struct ContentView: View {
                 if viewModel.mainMode == .fromComputer {
                     presetBar
                     Divider()
-                    trimBar
+                    perVideoSettingsBar
                     Divider()
                     controlsBar
                     Divider()
@@ -50,6 +51,11 @@ struct ContentView: View {
         }
         .sheet(item: $viewModel.selectedLogJob) { job in
             LogSheetView(job: job)
+        }
+        .sheet(item: $editingVideo) { job in
+            JobOptionsSheet(job: job) { updatedJob in
+                viewModel.updateJob(updatedJob)
+            }
         }
         .sheet(item: $viewModel.previewItem) { item in
             VideoPreviewSheet(item: item)
@@ -173,62 +179,21 @@ struct ContentView: View {
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
     }
 
-    private var trimBar: some View {
-        HStack(spacing: 10) {
-            Label("Trim clip", systemImage: "scissors")
-                .font(.caption.weight(.semibold))
+    private var perVideoSettingsBar: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "slider.horizontal.3")
                 .foregroundStyle(Color.accentColor)
-
-            Picker("Trim range", selection: $viewModel.trimMode) {
-                ForEach(VideoTrimMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
-            }
-            .labelsHidden()
-            .frame(width: 205)
-            .disabled(viewModel.isConverting)
-
-            if viewModel.trimMode == .betweenTimes || viewModel.trimMode == .fromTimeToEnd {
-                trimTimeFields("From", minute: $viewModel.trimStartMinute, second: $viewModel.trimStartSecond)
-            }
-            if viewModel.trimMode == .betweenTimes || viewModel.trimMode == .startToTime {
-                trimTimeFields("To", minute: $viewModel.trimEndMinute, second: $viewModel.trimEndSecond)
-            } else if viewModel.trimMode == .fromTimeToEnd {
-                Text("to end of video")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 8)
-            Text("Applied to all pending videos")
+            Text("Set defaults above; choose Options beside a video to set its own format, trim range, and output name.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            Spacer()
+            Label("Up to 10 at once", systemImage: "square.stack.3d.up")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.accentColor)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 8)
         .background(Color.accentColor.opacity(0.045))
-    }
-
-    private func trimTimeFields(_ label: String, minute: Binding<Int>, second: Binding<Int>) -> some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            TextField("min", value: minute, format: .number)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 48)
-                .disabled(viewModel.isConverting)
-            Text("min")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            TextField("sec", value: second, format: .number)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 48)
-                .disabled(viewModel.isConverting)
-            Text("sec")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
     }
 
     private var headerView: some View {
@@ -457,9 +422,12 @@ struct ContentView: View {
                     Text("1").tag(1)
                     Text("2").tag(2)
                     Text("4").tag(4)
+                    Text("6").tag(6)
+                    Text("8").tag(8)
+                    Text("10").tag(10)
                 }
                 .labelsHidden()
-                .frame(width: 58)
+                .frame(width: 64)
                 .disabled(viewModel.isConverting)
             }
 
@@ -539,6 +507,7 @@ struct ContentView: View {
                             JobRowView(
                                 job: job,
                                 destinationURL: viewModel.previewOutputURL(for: job),
+                                onEdit: { editingVideo = job },
                                 onPreview: {
                                     viewModel.previewItem = PreviewItem(title: job.fileName, url: job.inputURL)
                                 },
@@ -690,7 +659,7 @@ struct ContentView: View {
 
     private var queueSummaryText: String {
         if viewModel.jobs.isEmpty {
-            return "Ready — add videos to convert to *_yp3.avi"
+            return "Ready — add videos, then configure each one in the queue"
         }
         return "\(viewModel.jobs.count) total • \(viewModel.completedCount) completed • \(viewModel.pendingCount) pending"
             + (viewModel.failedCount > 0 ? " • \(viewModel.failedCount) failed" : "")
@@ -798,6 +767,7 @@ private struct LaunchScreenView: View {
 private struct JobRowView: View {
     let job: VideoJob
     let destinationURL: URL
+    let onEdit: () -> Void
     let onPreview: () -> Void
     let onReveal: (URL) -> Void
     let onShowLog: () -> Void
@@ -826,6 +796,10 @@ private struct JobRowView: View {
                     Text("•")
                     Text(VideoFormatSupport.formatDuration(job.durationSeconds))
                     Text("•")
+                    Text(job.trimSummary)
+                    Text("•")
+                    Text(job.preset.rawValue)
+                    Text("•")
                     Text(destinationURL.deletingLastPathComponent().path)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -844,6 +818,17 @@ private struct JobRowView: View {
             Spacer()
 
             statusAccessory
+
+            Button {
+                onEdit()
+            } label: {
+                Label("Options", systemImage: "slider.horizontal.3")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(job.status.isConverting)
+            .help("Set this video's format, trim range and output name")
 
             Button {
                 onPreview()
@@ -945,6 +930,154 @@ private struct JobRowView: View {
             Text("Cancelled")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.orange)
+        }
+    }
+}
+
+private struct JobOptionsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var job: VideoJob
+    let onSave: (VideoJob) -> Void
+
+    init(job: VideoJob, onSave: @escaping (VideoJob) -> Void) {
+        _job = State(initialValue: job)
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: "film.stack")
+                    .font(.title2)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Video Options")
+                        .font(.headline)
+                    Text(job.fileName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+            .padding(18)
+            Divider()
+
+            Form {
+                Section("Output") {
+                    TextField("Save as (name only)", text: $job.outputBaseName)
+                    Picker("Format", selection: $job.preset) {
+                        ForEach(ConversionPreset.allCases) { preset in
+                            Text(preset.rawValue).tag(preset)
+                        }
+                    }
+                    Text("Extension will be added automatically: \(job.preset.fileExtension)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("Clip Range") {
+                    Picker("Range", selection: $job.trimMode) {
+                        ForEach(VideoTrimMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    if job.trimMode == .betweenTimes || job.trimMode == .fromTimeToEnd {
+                        timeFields("From", minute: $job.trimStartMinute, second: $job.trimStartSecond)
+                    }
+                    if job.trimMode == .betweenTimes || job.trimMode == .startToTime {
+                        timeFields("To", minute: $job.trimEndMinute, second: $job.trimEndSecond)
+                    } else if job.trimMode == .fromTimeToEnd {
+                        LabeledContent("End", value: "End of video")
+                    }
+                    Text("Enter minutes and seconds separately. Seconds must be 0–59.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if job.preset == .yp3 {
+                    Section("YP3 Detail") {
+                        Picker("Detail", selection: $job.yp3Detail) {
+                            ForEach(YP3DetailMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                    }
+                } else if job.preset.isAudioOnly {
+                    if job.preset.supportsAudioBitrate {
+                        Section("Audio") {
+                            Picker("Bitrate", selection: $job.audioBitrate) {
+                                ForEach(AudioBitrate.allCases) { rate in
+                                    Text(rate.displayName).tag(rate)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Section("Video") {
+                        Picker("Quality", selection: $job.quality) {
+                            ForEach(VideoQuality.allCases) { quality in
+                                Text(quality.rawValue).tag(quality)
+                            }
+                        }
+                        Picker("Frame Rate", selection: $job.frameRate) {
+                            ForEach(VideoFrameRate.allCases) { fps in
+                                Text(fps.rawValue).tag(fps)
+                            }
+                        }
+                        Picker("Rotation", selection: $job.rotation) {
+                            ForEach(VideoRotation.allCases) { rotation in
+                                Text(rotation.rawValue).tag(rotation)
+                            }
+                        }
+                        if job.preset.supportsAudioBitrate {
+                            Picker("Audio Bitrate", selection: $job.audioBitrate) {
+                                ForEach(AudioBitrate.allCases) { rate in
+                                    Text(rate.displayName).tag(rate)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("File Preview") {
+                    LabeledContent("Output name", value: job.outputFileName)
+                    LabeledContent("Clip", value: job.trimSummary)
+                }
+            }
+            .formStyle(.grouped)
+
+            Divider()
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save Options") {
+                    onSave(job)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(16)
+        }
+        .frame(width: 570, height: 660)
+    }
+
+    private func timeFields(_ label: String, minute: Binding<Int>, second: Binding<Int>) -> some View {
+        HStack(spacing: 7) {
+            Text(label)
+                .frame(width: 48, alignment: .leading)
+            TextField("min", value: minute, format: .number)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 70)
+            Text("min")
+                .foregroundStyle(.secondary)
+            TextField("sec", value: second, format: .number)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 70)
+            Text("sec")
+                .foregroundStyle(.secondary)
         }
     }
 }

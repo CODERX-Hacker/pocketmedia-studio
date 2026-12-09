@@ -36,7 +36,7 @@ enum ExistingFileBehavior: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-enum VideoTrimMode: String, CaseIterable, Identifiable {
+enum VideoTrimMode: String, CaseIterable, Identifiable, Sendable {
     case fullVideo = "Full video"
     case betweenTimes = "From time to time"
     case fromTimeToEnd = "From time to end"
@@ -79,12 +79,7 @@ final class ConverterViewModel {
     var outputMode: OutputDestinationMode = .sameAsSource
     var customOutputFolder: URL?
     var existingFileBehavior: ExistingFileBehavior = .overwrite
-    var trimMode: VideoTrimMode = .fullVideo
-    var trimStartMinute = 0
-    var trimStartSecond = 0
-    var trimEndMinute = 0
-    var trimEndSecond = 30
-    var maxConcurrentJobs: Int = 2
+    var maxConcurrentJobs: Int = 10
     var isConverting: Bool = false
     var selectedLogJob: VideoJob?
     var previewItem: PreviewItem?
@@ -251,7 +246,16 @@ final class ConverterViewModel {
             }
             let attrs = try? FileManager.default.attributesOfItem(atPath: normalized.path)
             let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-            let job = VideoJob(inputURL: normalized, inputSizeBytes: size)
+            let job = VideoJob(
+                inputURL: normalized,
+                inputSizeBytes: size,
+                preset: selectedPreset,
+                audioBitrate: selectedAudioBitrate,
+                quality: selectedQuality,
+                yp3Detail: selectedYP3Detail,
+                rotation: selectedRotation,
+                frameRate: selectedFrameRate
+            )
             jobs.append(job)
             newlyAdded.append(job)
         }
@@ -280,6 +284,12 @@ final class ConverterViewModel {
         jobs.removeAll { $0.id == job.id }
     }
 
+    func updateJob(_ updatedJob: VideoJob) {
+        guard let index = jobs.firstIndex(where: { $0.id == updatedJob.id }),
+              !jobs[index].status.isConverting else { return }
+        jobs[index] = updatedJob
+    }
+
     func clearCompleted() {
         jobs.removeAll {
             if case .completed = $0.status { return true }
@@ -299,11 +309,6 @@ final class ConverterViewModel {
             statusMessage = "FFmpeg was not found. Install it with Homebrew or locate it manually."
             return
         }
-        guard let trimBounds = selectedTrimBounds() else {
-            statusMessage = "Enter valid times (seconds 0–59). The end time must be after the start time."
-            return
-        }
-
         if outputMode == .customFolder && customOutputFolder == nil {
             chooseOutputFolder()
             if customOutputFolder == nil { return }
@@ -329,9 +334,7 @@ final class ConverterViewModel {
         isConverting = true
         statusMessage = "Converting \(jobIDsToRun.count) video\(jobIDsToRun.count == 1 ? "" : "s")…"
 
-        let concurrency = max(1, min(maxConcurrentJobs, 4))
-        let trimStartSeconds = trimBounds.start
-        let trimEndSeconds = trimBounds.end
+        let concurrency = max(1, min(maxConcurrentJobs, 10))
 
         batchTask = Task { [weak self] in
             guard let self else { return }
@@ -343,9 +346,7 @@ final class ConverterViewModel {
                     group.addTask {
                         await self.runSingleJob(
                             id: nextID,
-                            ffmpegURL: ffmpegURL,
-                            trimStartSeconds: trimStartSeconds,
-                            trimEndSeconds: trimEndSeconds
+                            ffmpegURL: ffmpegURL
                         )
                     }
                 }
@@ -384,37 +385,24 @@ final class ConverterViewModel {
         batchTask?.cancel()
     }
 
-    private func selectedTrimBounds() -> (start: Double?, end: Double?)? {
-        let start = Double(trimStartMinute * 60 + trimStartSecond)
-        let end = Double(trimEndMinute * 60 + trimEndSecond)
-        let validStart = trimStartMinute >= 0 && (0..<60).contains(trimStartSecond)
-        let validEnd = trimEndMinute >= 0 && (0..<60).contains(trimEndSecond)
-        switch trimMode {
-        case .fullVideo:
-            return (nil, nil)
-        case .betweenTimes:
-            guard validStart, validEnd, end > start else { return nil }
-            return (start, end)
-        case .fromTimeToEnd:
-            guard validStart else { return nil }
-            return (start, nil)
-        case .startToTime:
-            guard validEnd, end > 0 else { return nil }
-            return (0, end)
-        }
-    }
-
     func revealInFinder(_ url: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     private func runSingleJob(
         id: UUID,
-        ffmpegURL: URL,
-        trimStartSeconds: Double?,
-        trimEndSeconds: Double?
+        ffmpegURL: URL
     ) async {
         guard let job = jobs.first(where: { $0.id == id }) else { return }
+
+        guard let trimBounds = job.trimBounds else {
+            if let idx = jobs.firstIndex(where: { $0.id == id }) {
+                jobs[idx].status = .failed(message: "Check this video's trim range. End time must be after start time and seconds must be 0–59.")
+            }
+            return
+        }
+        let trimStartSeconds = trimBounds.start
+        let trimEndSeconds = trimBounds.end
 
         let targetURL = resolveOutputURL(for: job)
         if FileManager.default.fileExists(atPath: targetURL.path),
@@ -445,12 +433,7 @@ final class ConverterViewModel {
             return
         }
 
-        let preset = selectedPreset
-        let bitrate = selectedAudioBitrate
-        let quality = selectedQuality
-        let yp3Detail = selectedYP3Detail
-        let rotation = selectedRotation
-        let frameRate = selectedFrameRate
+        let preset = job.preset
 
         do {
             let outputSize = try await FFmpegService.convert(
@@ -458,11 +441,11 @@ final class ConverterViewModel {
                 inputURL: job.inputURL,
                 outputURL: targetURL,
                 preset: preset,
-                audioBitrate: bitrate,
-                quality: quality,
-                yp3Detail: yp3Detail,
-                rotation: rotation,
-                frameRate: frameRate,
+                audioBitrate: job.audioBitrate,
+                quality: job.quality,
+                yp3Detail: job.yp3Detail,
+                rotation: job.rotation,
+                frameRate: job.frameRate,
                 trimStartSeconds: trimStartSeconds,
                 trimEndSeconds: trimEndSeconds,
                 durationSeconds: duration,
@@ -509,8 +492,7 @@ final class ConverterViewModel {
         case .customFolder:
             customOutputFolder ?? job.inputURL.deletingLastPathComponent()
         }
-        let clipSuffix = trimMode == .fullVideo ? "" : "_clip"
-        return directory.appendingPathComponent(selectedPreset.outputFileName(forBaseName: job.baseName + clipSuffix))
+        return directory.appendingPathComponent(job.outputFileName)
     }
 
     private func resolveOutputURL(for job: VideoJob) -> URL {
@@ -526,7 +508,7 @@ final class ConverterViewModel {
 
         let folder = baseURL.deletingLastPathComponent()
         let stem = baseURL.deletingPathExtension().lastPathComponent
-        let ext = selectedPreset.fileExtension
+        let ext = job.preset.fileExtension
         var counter = 2
         while true {
             let candidate = folder.appendingPathComponent("\(stem)_\(counter).\(ext)")

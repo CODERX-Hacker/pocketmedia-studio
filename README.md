@@ -10,11 +10,11 @@ Native **macOS** and **Windows 11** media converter and downloader built for **Y
 
 ## Features
 
-- **From Computer:** Drag & drop videos or folders (`MP4`, `MOV`, `MKV`, `AVI`, `WebM`, `M4V`, `FLV`, `WMV`, `TS`, `3GP`, `MPG`, etc.), trim a chosen min:sec range (or from/to the video end), and batch convert.
+- **From Computer:** Drag & drop videos or folders (`MP4`, `MOV`, `MKV`, `AVI`, `WebM`, `M4V`, `FLV`, `WMV`, `TS`, `3GP`, `MPG`, etc.), set a separate output name, format, quality, and min:sec trim range for every queued video, then convert up to 10 at once.
 - **YP3 Hardware Profile:** `128×160` MJPEG AVI at maximum encoder quality, with optional Lanczos scaling and gentle sharpening in **Enhanced Detail** mode.
 - **All Resolutions & Audio:** `360p`, `480p`, `720p HD`, `1080p Full HD`, `4K UHD (2160p)`, `Original MP4` (`30/60 FPS`), and `MP3 / M4A / WAV` (`96–320 kbps`).
 - **YouTube Search & Spotify Playlist Downloads:** Search and filter YouTube results, or paste a public Spotify playlist link to load tracks in playlist order and download them as a ZIP.
 - **Side Downloads Queue:** Queue multiple downloads across searches and track progress in real time.
 
 See [USER_GUIDE.md](USER_GUIDE.md) for full setup and usage instructions.
-See [PocketMedia Studio 2.0 release notes](docs/RELEASE_NOTES_2.0.md) for the UI refresh and animation updates.
+See [PocketMedia Studio 2.1 release notes](docs/RELEASE_NOTES_2.1.md) for per-video conversion settings and the ScreenScape website update.

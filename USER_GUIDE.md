@@ -27,7 +27,7 @@ PocketMedia Studio is a native desktop media converter and downloader for **macO
   - **MP4 Video:** `360p`, `480p`, `720p HD`, `1080p Full HD`, `4K UHD (2160p)`, or `Original`, with `Original / 30 / 60 FPS`, quality, and rotation controls.
   - **Audio Only:** `MP3`, `M4A (AAC)`, or `WAV`, with `96–320 kbps` bitrate selection.
 - Click the **Preview** button on any video to watch it at original resolution with full playback controls.
-- Use **Trim clip** to convert the full video, a selected start-to-end range, a start time through the end, or the beginning through an end time. Enter minutes and seconds (seconds must be 0–59); the range applies to every pending video, and trimmed files get a `_clip` filename suffix.
+- Open **Options** on any queued video to set that video’s output name, format, quality, and clip range. Choose the full video, a start-to-end range, a start time through the end, or the beginning through an end time. Enter minutes and seconds (seconds must be 0–59); trimmed files get a `_clip` filename suffix. Up to 10 conversions can run at once.
 
 ### 2. YouTube
 - Use the **Filter** bar (**All**, **Artist**, **Videos**, **Playlist**) to search for videos, songs, artists, or playlists.
