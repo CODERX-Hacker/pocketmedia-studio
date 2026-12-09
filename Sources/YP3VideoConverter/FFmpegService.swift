@@ -122,10 +122,11 @@ struct FFmpegService: Sendable {
         overwrite: Bool
     ) -> [String] {
         var args: [String] = [overwrite ? "-y" : "-n"]
+        args += ["-i", inputURL.path]
+        // Output-side seeking decodes from the preceding keyframe, so the cut begins at the requested timestamp.
         if let trimStartSeconds, trimStartSeconds > 0 {
             args += ["-ss", String(format: "%.3f", trimStartSeconds)]
         }
-        args += ["-i", inputURL.path]
         if let trimEndSeconds {
             let duration = max(0, trimEndSeconds - (trimStartSeconds ?? 0))
             args += ["-t", String(format: "%.3f", duration)]

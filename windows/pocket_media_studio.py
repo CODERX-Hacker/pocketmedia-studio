@@ -90,9 +90,9 @@ def build_ffmpeg_args(
     yp3_detail: str = "Standard",
 ) -> list[str]:
     args = [ffmpeg_bin, "-y"]
+    args += ["-i", input_path]
     if trim_start is not None and trim_start > 0:
         args += ["-ss", f"{trim_start:.3f}"]
-    args += ["-i", input_path]
     if trim_end is not None:
         args += ["-t", f"{max(0.0, trim_end - (trim_start or 0.0)):.3f}"]
     if preset == "YP3 (128x160 AVI)":
