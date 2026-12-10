@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#090a10">
-  <meta name="description" content="Open ScreenScape in the PocketMedia Studio Free Movies window.">
+  <meta name="description" content="Watch in the PocketMedia Studio media viewer.">
   <title>Free Movies — PocketMedia Studio</title>
   <link rel="icon" href="logo.png">
   <link rel="stylesheet" href="movies.css">
@@ -16,16 +16,68 @@
   </header>
   <main>
     <section class="heading">
-      <div><span class="eyebrow">FREE MOVIES / SCREENSCAPE</span><h1>ScreenScape<br><span>inside PocketMedia.</span></h1><p>This window opens the ScreenScape website. PocketMedia adds no media tools or download controls here.</p></div>
-      <a class="open" href="https://web.screenscape.fun/" target="_blank" rel="noopener noreferrer">Open ScreenScape directly <b>↗</b></a>
+      <div><span class="eyebrow">MEDIA VIEWER / FREE MOVIES</span><h1>Your screen.<br><span>Your choice.</span></h1><p>Adjust the view, refresh playback, or expand the player.</p></div>
     </section>
-    <section class="browser-window" aria-label="ScreenScape website window">
-      <div class="browser-bar"><span class="lights"><i></i><i></i><i></i></span><span class="address">https://web.screenscape.fun</span><a href="https://web.screenscape.fun/" target="_blank" rel="noopener noreferrer">OPEN ↗</a></div>
-      <iframe src="https://web.screenscape.fun/" title="ScreenScape website" loading="eager" referrerpolicy="strict-origin-when-cross-origin" allow="fullscreen; autoplay; picture-in-picture" allowfullscreen></iframe>
-      <div class="frame-fallback">If the embedded site says “refused to connect,” <a href="https://web.screenscape.fun/" target="_blank" rel="noopener noreferrer">open ScreenScape in a new tab ↗</a>.</div>
+    <section class="browser-window" id="viewer" aria-label="Media viewer">
+      <div class="viewer-toolbar" role="toolbar" aria-label="Video viewing options">
+        <button class="tool-button" id="reload" type="button" title="Reload media" aria-label="Reload media"><span aria-hidden="true">↻</span><b>Reload</b></button>
+        <span class="tool-divider" aria-hidden="true"></span>
+        <button class="tool-button icon-only" id="zoom-out" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+        <label class="zoom-label" for="zoom">Zoom</label>
+        <select id="zoom" aria-label="Player zoom">
+          <option value="0.75">75%</option><option value="0.9">90%</option><option value="1" selected>100%</option><option value="1.1">110%</option><option value="1.25">125%</option>
+        </select>
+        <button class="tool-button icon-only" id="zoom-in" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+        <span class="tool-spacer"></span>
+        <button class="tool-button" id="theater" type="button" aria-pressed="false"><span aria-hidden="true">▣</span><b>Theater</b></button>
+        <button class="tool-button primary" id="fullscreen" type="button" aria-pressed="false"><span aria-hidden="true">⛶</span><b>Full screen</b></button>
+      </div>
+      <iframe id="media-frame" src="https://web.screenscape.fun/" title="Media content" loading="eager" referrerpolicy="strict-origin-when-cross-origin" allow="fullscreen; autoplay; picture-in-picture" allowfullscreen></iframe>
+      <div class="frame-fallback">If playback does not load here, the embedded page may not allow framing.</div>
     </section>
-    <p class="disclaimer">ScreenScape is an external service. PocketMedia Studio does not host or control its pages, catalog, streams, or policies.</p>
+    <p class="disclaimer">Playback is provided by the embedded page. Availability and playback controls may vary.</p>
   </main>
   <footer><span>POCKETMEDIA STUDIO · BUILT BY KRISHNA</span><a href="https://www.instagram.com/krishna_shade/" target="_blank" rel="noopener noreferrer">@KRISHNA_SHADE ↗</a></footer>
+  <script>
+    (() => {
+      const viewer = document.getElementById('viewer');
+      const frame = document.getElementById('media-frame');
+      const zoom = document.getElementById('zoom');
+      const zoomLevels = [...zoom.options].map(option => option.value);
+      const fullscreenButton = document.getElementById('fullscreen');
+      const theaterButton = document.getElementById('theater');
+      const applyZoom = () => { frame.style.zoom = zoom.value; };
+      document.getElementById('reload').addEventListener('click', () => { frame.src = frame.src; });
+      document.getElementById('zoom-out').addEventListener('click', () => {
+        const index = zoomLevels.indexOf(zoom.value);
+        zoom.selectedIndex = Math.max(0, index - 1);
+        applyZoom();
+      });
+      document.getElementById('zoom-in').addEventListener('click', () => {
+        const index = zoomLevels.indexOf(zoom.value);
+        zoom.selectedIndex = Math.min(zoomLevels.length - 1, index + 1);
+        applyZoom();
+      });
+      zoom.addEventListener('change', applyZoom);
+      theaterButton.addEventListener('click', () => {
+        const active = document.body.classList.toggle('is-theater');
+        theaterButton.setAttribute('aria-pressed', String(active));
+        theaterButton.querySelector('b').textContent = active ? 'Exit theater' : 'Theater';
+      });
+      fullscreenButton.addEventListener('click', async () => {
+        try {
+          if (document.fullscreenElement) await document.exitFullscreen();
+          else await viewer.requestFullscreen();
+        } catch (_) {
+          // Full screen can be restricted by browser settings; leave the viewer usable.
+        }
+      });
+      document.addEventListener('fullscreenchange', () => {
+        const active = document.fullscreenElement === viewer;
+        fullscreenButton.setAttribute('aria-pressed', String(active));
+        fullscreenButton.querySelector('b').textContent = active ? 'Exit full screen' : 'Full screen';
+      });
+    })();
+  </script>
 </body>
 </html>
