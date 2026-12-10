@@ -19,4 +19,4 @@ Native **macOS** and **Windows 11** media converter and downloader built for **Y
 - **Side Downloads Queue:** Queue multiple downloads across searches and track progress in real time.
 
 See [USER_GUIDE.md](USER_GUIDE.md) for full setup and usage instructions.
-See [PocketMedia Studio 2.2.1 release notes](docs/RELEASE_NOTES_2.2.1.md) for the verified YP3 aspect-profile fix.
+See [PocketMedia Studio 2.2.3 release notes](docs/RELEASE_NOTES_2.2.3.md) for the latest YP3 conversion profile and release details.

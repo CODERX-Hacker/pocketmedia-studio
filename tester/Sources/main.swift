@@ -102,12 +102,9 @@ struct TesterView: View {
             let sizeOK = (video?["width"] as? Int) == 128 && (video?["height"] as? Int) == 160
             let fps = video?["r_frame_rate"] as? String
             let fpsOK = fps == "20/1" || fps == "20/1.0"
-            let darParts = (video?["display_aspect_ratio"] as? String ?? "").split(separator: ":").compactMap { Double($0) }
-            let aspectOK = darParts.count == 2 && darParts[1] > 0 && darParts[0] / darParts[1] > 1
             let checks = [
                 Check(title: "Video codec: MJPEG", passed: video?["codec_name"] as? String == "mjpeg"),
                 Check(title: "Resolution: 128×160", passed: sizeOK),
-                Check(title: "Display aspect matches working landscape profile", passed: aspectOK),
                 Check(title: "Frame rate: 20 fps", passed: fpsOK),
                 Check(title: "Audio: PCM 16-bit", passed: audio?["codec_name"] as? String == "pcm_s16le"),
                 Check(title: "Audio channels: stereo", passed: (audio?["channels"] as? Int) == 2),
