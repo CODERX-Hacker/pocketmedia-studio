@@ -15,6 +15,7 @@ struct MusicLibraryCleanupView: View {
     @State private var scanning = false
     @State private var applying = false
     @State private var status = "Choose the music volume or SD card to scan every folder."
+    @State private var scopedRoot: URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -27,9 +28,13 @@ struct MusicLibraryCleanupView: View {
                 Spacer()
                 Button("Choose Volume…", action: chooseVolume)
                     .buttonStyle(.borderedProminent)
+                    .disabled(scanning || applying)
             }
             if let root { Label(root.path, systemImage: "externaldrive").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-            Text(status).font(.callout.weight(.medium))
+            HStack(spacing: 10) {
+                if scanning || applying { ProgressView().controlSize(.small) }
+                Text(status).font(.callout.weight(.medium))
+            }
             Table(rows) {
                 TableColumn("Current filename") { Text($0.url.lastPathComponent).lineLimit(1) }
                     .width(min: 220, ideal: 320)
@@ -42,12 +47,14 @@ struct MusicLibraryCleanupView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Close") { dismiss() }
+                    .disabled(scanning || applying)
                 Button("Rename Previewed Files") { applyRenames() }
                     .buttonStyle(.borderedProminent)
                     .disabled(rows.isEmpty || applying || scanning)
             }
         }
         .padding(20).frame(minWidth: 850, minHeight: 520)
+        .onDisappear(perform: stopAccessingRoot)
     }
 
     private func chooseVolume() {
@@ -56,10 +63,18 @@ struct MusicLibraryCleanupView: View {
         panel.message = "Select the mounted volume, such as “mp3 disk”. All folders will be scanned."
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        stopAccessingRoot()
+        if url.startAccessingSecurityScopedResource() { scopedRoot = url }
         root = url; rows = []; scanning = true; status = "Scanning audio files and reading song tags…"
         Task {
             let results = await Task.detached(priority: .userInitiated) { MusicLibraryScanner.scan(url) }.value
-            await MainActor.run { rows = results; scanning = false; status = "Found \(results.count) audio files. Review the names, then apply the rename." }
+            await MainActor.run {
+                rows = results
+                scanning = false
+                status = results.isEmpty
+                    ? "No supported audio files found. Scan MP3, M4A, AAC, WAV and FLAC files."
+                    : "Found \(results.count) audio files. Review the names, then apply the rename."
+            }
         }
     }
 
@@ -74,15 +89,27 @@ struct MusicLibraryCleanupView: View {
         rows = []; applying = false
         status = "Renamed \(renamed) files. \(skipped) skipped (name conflict or file error)."
     }
+
+    private func stopAccessingRoot() {
+        scopedRoot?.stopAccessingSecurityScopedResource()
+        scopedRoot = nil
+    }
 }
 
 private enum MusicLibraryScanner {
     static func scan(_ root: URL) -> [MusicRename] {
-        let ffprobe = ["/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe", "/usr/bin/ffprobe"].first { FileManager.default.isExecutableFile(atPath: $0) }
+        let ffprobe = FFmpegService.findExecutable(named: "ffprobe")?.path
         let extensions: Set<String> = ["mp3", "m4a", "aac", "wav", "flac"]
         let keys: [URLResourceKey] = [.isRegularFileKey, .isHiddenKey]
-        let files = (FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants])?.allObjects as? [URL] ?? [])
-            .filter { extensions.contains($0.pathExtension.lowercased()) }
+        guard let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return [] }
+        var files: [URL] = []
+        while let url = enumerator.nextObject() as? URL {
+            if extensions.contains(url.pathExtension.lowercased()) { files.append(url) }
+        }
         return files.compactMap { url in
             let tags = ffprobe.flatMap { readTags(url, ffprobe: $0) } ?? [:]
             let title = clean(tags["title"] ?? fallbackTitle(url.deletingPathExtension().lastPathComponent))
@@ -96,7 +123,7 @@ private enum MusicLibraryScanner {
     private static func readTags(_ url: URL, ffprobe: String) -> [String: String]? {
         let process = Process(); process.executableURL = URL(fileURLWithPath: ffprobe)
         process.arguments = ["-v", "error", "-show_entries", "format_tags=title,artist", "-of", "json", url.path]
-        let pipe = Pipe(); process.standardOutput = pipe; process.standardError = Pipe()
+        let pipe = Pipe(); process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
         do {
             try process.run(); let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
             guard process.terminationStatus == 0,
@@ -121,6 +148,10 @@ private enum MusicLibraryScanner {
             value = value.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
         }
         value = value.replacingOccurrences(of: "_", with: " ")
+        value = value.replacingOccurrences(of: "/", with: "／")
+        value = value.replacingOccurrences(of: "\\", with: "＼")
+        value = value.replacingOccurrences(of: ":", with: " - ")
+        value = value.replacingOccurrences(of: #"[\p{Cc}]"#, with: "", options: .regularExpression)
         value = value.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         return value.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "-_. ")))
     }

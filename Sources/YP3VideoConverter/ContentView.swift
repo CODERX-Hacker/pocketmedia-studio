@@ -253,33 +253,38 @@ struct ContentView: View {
 
             modeSwitcher
 
-            Button {
-                showGuideSheet = true
+            Menu {
+                Button {
+                    showMusicCleanup = true
+                } label: {
+                    Label("Music Library Cleanup…", systemImage: "music.note.list")
+                }
+
+                Button {
+                    launchMP3NameFixer()
+                } label: {
+                    Label("MP3 Name Fixer (Web UI)…", systemImage: "textformat.abc")
+                }
+
+                Button {
+                    showMP4Repair = true
+                } label: {
+                    Label("MP4 Repair & Remux…", systemImage: "arrow.triangle.2.circlepath.video")
+                }
+
+                Divider()
+
+                Button {
+                    showGuideSheet = true
+                } label: {
+                    Label("Quick Start Guide", systemImage: "book.closed")
+                }
             } label: {
-                Label("Guide", systemImage: "book.closed")
+                Label("Tools", systemImage: "wrench.and.screwdriver")
             }
-            .buttonStyle(.bordered)
-            .help("Open Quick Start Guide")
-
-            Button {
-                showMusicCleanup = true
-            } label: {
-                Label("Music Cleanup", systemImage: "music.note.list")
-            }
-            .buttonStyle(.bordered)
-            .help("Scan a music volume and preview clean song filenames")
-
-            Button { launchMP3NameFixer() } label: {
-                Label("MP3 Name Fixer", systemImage: "textformat.abc")
-            }
-            .buttonStyle(.bordered)
-            .help("Open the bundled MP3 Name Fixer")
-
-            Button { showMP4Repair = true } label: {
-                Label("MP4 Repair", systemImage: "arrow.triangle.2.circlepath.video")
-            }
-            .buttonStyle(.bordered)
-            .help("Remux or encode a video as MP4")
+            .menuStyle(.borderedButton)
+            .fixedSize()
+            .help("Cleanup, MP4 Repair, MP3 Name Fixer & Guide")
 
             ffmpegStatusBadge
         }
@@ -377,7 +382,7 @@ struct ContentView: View {
                 Circle()
                     .fill(Color.green)
                     .frame(width: 8, height: 8)
-                Text("FFmpeg Ready")
+                Text(FFmpegService.isUsingBundledTools ? "All Tools Built-In" : "FFmpeg Ready")
                     .font(.caption.weight(.medium))
             }
             .padding(.horizontal, 10)

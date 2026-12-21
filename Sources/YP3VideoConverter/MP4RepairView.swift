@@ -34,8 +34,8 @@ struct MP4RepairView: View {
         guard let source else { return }
         let save = NSSavePanel(); save.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "_Fixed.mp4"; save.allowedContentTypes = [.mpeg4Movie]
         guard save.runModal() == .OK, let destination = save.url else { return }
-        let binary = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"].first { FileManager.default.isExecutableFile(atPath: $0) }
-        guard let binary else { status = "FFmpeg not found. Install FFmpeg to use this tool."; return }
+        let binary = FFmpegService.findExecutable(named: "ffmpeg")?.path
+        guard let binary else { status = "FFmpeg not found. Reinstall PocketMedia Studio or locate FFmpeg."; return }
         busy = true; status = "Creating MP4…"
         let encode = compatibilityEncode
         Task.detached(priority: .userInitiated) {

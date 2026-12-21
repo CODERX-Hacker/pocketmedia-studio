@@ -5,3 +5,13 @@
 __pycache__/
 *.pyc
 build/*.app/
+build/vendor/
+build/*.pkg
+build/*.zip
+build/PocketMedia-Studio-Website-Netlify/
+build/.netlify-tool-src/
+windows/bin/
+windows/dist/
+windows/build/
+windows/*.spec
+

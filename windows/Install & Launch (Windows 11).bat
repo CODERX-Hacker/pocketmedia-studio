@@ -15,13 +15,15 @@ if errorlevel 1 (
 
 where ffmpeg >nul 2>&1
 if errorlevel 1 (
-    echo Installing FFmpeg via winget...
-    winget install -e --id Gyan.FFmpeg --accept-package-agreements --accept-source-agreements
+    if not exist "bin\ffmpeg.exe" (
+        echo Installing FFmpeg via winget...
+        winget install -e --id Gyan.FFmpeg --accept-package-agreements --accept-source-agreements
+    )
 )
 
-echo Installing Python packages (yt-dlp, pillow)...
+echo Installing Python packages (customtkinter, yt-dlp, pillow)...
 python -m pip install --upgrade pip >nul 2>&1
-python -m pip install yt-dlp pillow
+python -m pip install customtkinter yt-dlp pillow
 
 echo Creating Desktop shortcut...
 powershell -NoProfile -Command "$s=(New-Object -COM WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Desktop') + '\PocketMedia Studio.lnk'); $s.TargetPath='%~dp0PocketMedia Studio.vbs'; $s.WorkingDirectory='%~dp0'; $s.IconLocation='%~dp0app_icon.ico'; $s.Save()"

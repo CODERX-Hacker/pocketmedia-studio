@@ -7,14 +7,13 @@ PocketMedia Studio is a native desktop media converter and downloader for **macO
 ## Installation
 
 ### macOS
-1. Open `build/PocketMedia Studio.app` (or drag it into `/Applications`).
-2. Requires `ffmpeg`, `ffprobe`, and `yt-dlp` (already detected automatically from Homebrew / Python user bins).
+1. Open `PocketMedia-Studio-macOS.pkg` (or drag `PocketMedia Studio.app` into `/Applications`).
+2. **Zero setup required:** Standalone `ffmpeg`, `ffprobe`, and `yt-dlp` are bundled directly inside `PocketMedia Studio.app/Contents/Helpers/`.
 
 ### Windows 11
-1. Unzip `PocketMedia-Studio-Windows11.zip`.
-2. **First-time setup:** Double-click `Install & Launch (Windows 11).bat` to install Python, FFmpeg, `yt-dlp`, and Pillow via `winget`, create your Desktop shortcut, and launch the app.
-3. **Every time after:** Double-click the **PocketMedia Studio** Desktop shortcut or `PocketMedia Studio.vbs` (launches with no terminal window).
-4. **Optional standalone `.exe`:** Run `build_windows.bat` on Windows 11 to generate `dist\PocketMedia Studio.exe`.
+1. Download and extract `PocketMedia-Studio-Windows11.zip`.
+2. Double-click `Install & Launch (Windows 11).bat` once to configure dependencies / shortcuts and launch PocketMedia Studio.
+3. **Optional standalone `.exe`:** Run `windows\build_windows.bat` on Windows 11 to bundle FFmpeg, FFprobe, FFplay, yt-dlp, and MP3 Name Fixer into `dist\PocketMedia Studio.exe`.
 
 ---
 

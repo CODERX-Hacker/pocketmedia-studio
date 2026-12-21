@@ -155,7 +155,12 @@ struct YouTubeService: Sendable {
 
     static func enrichedEnvironment() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
-        let extraPaths = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        let helpersPath = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers").path
+        let resourcesBinPath = Bundle.main.resourceURL?.appendingPathComponent("bin").path
+        var extraParts: [String] = [helpersPath]
+        if let resourcesBinPath { extraParts.append(resourcesBinPath) }
+        extraParts.append("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+        let extraPaths = extraParts.joined(separator: ":")
         if let existing = env["PATH"], !existing.isEmpty {
             env["PATH"] = "\(extraPaths):\(existing)"
         } else {

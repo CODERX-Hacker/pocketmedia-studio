@@ -1,3 +1,4 @@
+import ctypes
 import io
 import json
 import os
@@ -10,23 +11,50 @@ import threading
 import tkinter as tk
 import urllib.parse
 import urllib.request
+import uuid
 import webbrowser
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox
+
+# Handle internal frozen CLI modes BEFORE importing or starting GUI
+if __name__ == "__main__" and len(sys.argv) >= 2:
+    if sys.argv[1] == "--ytdlp":
+        import yt_dlp
+        sys.exit(yt_dlp.main(sys.argv[2:]))
+    if sys.argv[1] == "--mp3-fixer":
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+        fixer_dir = base / "MP3-Name-Fixer"
+        if str(fixer_dir) not in sys.path:
+            sys.path.insert(0, str(fixer_dir))
+        import web_ui
+        web_ui.main()
+        sys.exit(0)
 
 try:
-    from PIL import Image, ImageTk
+    import customtkinter as ctk
+except ImportError as exc:
+    raise SystemExit(
+        "customtkinter is required to run from source. Run: pip install -r requirements.txt"
+    ) from exc
+
+try:
+    from PIL import Image
     HAS_PIL = True
 except ImportError:
     HAS_PIL = False
+
+APP_NAME = "PocketMedia Studio"
+APP_VERSION = "2.3.0"
 
 VIDEO_EXTENSIONS = {
     ".mp4", ".m4v", ".mov", ".mkv", ".avi", ".webm", ".flv", ".wmv",
     ".ts", ".mts", ".m2ts", ".3gp", ".3g2", ".ogv", ".mpg", ".mpeg",
     ".vob", ".divx", ".asf", ".rm", ".rmvb"
 }
+
+AUDIO_CLEANUP_EXTENSIONS = {".mp3", ".m4a", ".aac", ".wav", ".flac"}
 
 PRESETS = [
     "YP3 (128x160 AVI)",
@@ -46,20 +74,86 @@ FPS_OPTIONS = ["Original FPS", "30 FPS", "60 FPS"]
 FILTER_OPTIONS = ["All", "Artist", "Videos", "Playlist"]
 TRIM_MODES = ["Full video", "From time to time", "From time to end", "Start to time"]
 
+# Palette
+BG_WINDOW = "#0A0F1D"
+BG_PANEL = "#11182B"
+BG_CARD = "#172038"
+BG_ELEVATED = "#1E2945"
+BORDER_SUBTLE = "#283556"
+TEXT_PRIMARY = "#F3F6FF"
+TEXT_MUTED = "#96A3C2"
+ACCENT_BLUE = "#3B82F6"
+ACCENT_BLUE_HOVER = "#2563EB"
+ACCENT_GREEN = "#22C55E"
+ACCENT_RED = "#EF4444"
+
 
 def sanitize_filename(name: str, fallback: str = "media") -> str:
     cleaned = re.sub(r'[\\/:*?"<>|]+', "_", name).strip()
     return cleaned[:80] if cleaned else fallback
 
 
+def resource_path(name: str) -> Path:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base / name
+
+
 def find_bin(name: str) -> str | None:
+    exe_name = f"{name}.exe" if os.name == "nt" else name
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        mp = Path(meipass)
+        candidates.extend([mp / "bin" / exe_name, mp / exe_name])
+    exe_dir = Path(sys.executable).resolve().parent
+    candidates.extend([exe_dir / "bin" / exe_name, exe_dir / exe_name])
+    script_dir = Path(__file__).resolve().parent
+    candidates.extend([script_dir / "bin" / exe_name, script_dir / exe_name])
+    cwd_dir = Path.cwd()
+    candidates.extend([cwd_dir / "bin" / exe_name, cwd_dir / exe_name])
+
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+
     found = shutil.which(name)
     if found:
         return found
-    local = Path.cwd() / (f"{name}.exe" if os.name == "nt" else name)
-    if local.exists():
-        return str(local)
     return None
+
+
+def is_bundled_bin(bin_path: str | None) -> bool:
+    if not bin_path:
+        return False
+    p = str(Path(bin_path).resolve())
+    roots = [
+        str(Path(getattr(sys, "_MEIPASS", "")).resolve()) if getattr(sys, "_MEIPASS", None) else "",
+        str(Path(sys.executable).resolve().parent),
+        str(Path(__file__).resolve().parent),
+    ]
+    return any(r and p.startswith(r) for r in roots)
+
+
+def subprocess_flags() -> int:
+    if os.name == "nt":
+        return subprocess.CREATE_NO_WINDOW
+    return 0
+
+
+def subprocess_env(ffmpeg_bin: str | None) -> dict[str, str]:
+    env = os.environ.copy()
+    extra_dirs: list[str] = []
+    if ffmpeg_bin:
+        extra_dirs.append(str(Path(ffmpeg_bin).resolve().parent))
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        extra_dirs.append(str(Path(meipass) / "bin"))
+    exe_bin = Path(sys.executable).resolve().parent / "bin"
+    if exe_bin.exists():
+        extra_dirs.append(str(exe_bin))
+    if extra_dirs:
+        env["PATH"] = os.pathsep.join(extra_dirs) + os.pathsep + env.get("PATH", "")
+    return env
 
 
 def preset_suffix_and_ext(preset: str) -> tuple[str, str]:
@@ -89,12 +183,12 @@ def build_ffmpeg_args(
     trim_end: float | None = None,
     yp3_detail: str = "Standard",
 ) -> list[str]:
-    args = [ffmpeg_bin, "-y"]
-    args += ["-i", input_path]
+    args = [ffmpeg_bin, "-y", "-i", input_path]
     if trim_start is not None and trim_start > 0:
         args += ["-ss", f"{trim_start:.3f}"]
     if trim_end is not None:
         args += ["-t", f"{max(0.0, trim_end - (trim_start or 0.0)):.3f}"]
+
     if preset == "YP3 (128x160 AVI)":
         vf = "transpose=1"
         if yp3_detail == "Enhanced Detail":
@@ -147,23 +241,18 @@ def build_ffmpeg_args(
     return args
 
 
-def subprocess_flags() -> int:
-    if os.name == "nt":
-        return subprocess.CREATE_NO_WINDOW
-    return 0
-
-
 class PocketMediaStudioApp:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root: ctk.CTk):
         self.root = root
         self.root.withdraw()
-        self.root.title("PocketMedia Studio")
+        self.root.title(f"{APP_NAME} {APP_VERSION}")
         self.root.geometry("1380x860")
-        self.root.minsize(1120, 720)
+        self.root.minsize(1140, 720)
+        self.root.configure(fg_color=BG_WINDOW)
         self._apply_window_icon()
-        self._apply_visual_theme()
 
         self.ffmpeg_bin = find_bin("ffmpeg")
+        self.ffprobe_bin = find_bin("ffprobe")
         self.ffplay_bin = find_bin("ffplay")
         self.ytdlp_bin = find_bin("yt-dlp")
 
@@ -172,12 +261,17 @@ class PocketMediaStudioApp:
         self.bitrate_var = tk.StringVar(value="192k")
         self.fps_var = tk.StringVar(value=FPS_OPTIONS[0])
         self.output_dir_var = tk.StringVar(value=str(Path.home() / "Downloads" / "PocketMedia"))
+        self.active_mode_var = tk.StringVar(value="From Computer")
+
         self.local_files: list[Path] = []
         self.local_jobs: dict[str, dict] = {}
+        self.local_row_widgets: dict[str, dict] = {}
         self.local_active_paths: set[str] = set()
-        self.thumb_cache: dict[str, object] = {}
+
+        self.thumb_cache: dict[str, ctk.CTkImage] = {}
         self.download_executor = ThreadPoolExecutor(max_workers=2)
-        self.local_executor = ThreadPoolExecutor(max_workers=10)
+        self.local_executor = ThreadPoolExecutor(max_workers=8)
+        self.queue_widgets: dict[str, dict] = {}
 
         # Separate state for YouTube & Spotify tabs
         self.yt_query_var = tk.StringVar()
@@ -187,101 +281,78 @@ class PocketMediaStudioApp:
         self.yt_end = 100
 
         self.sp_query_var = tk.StringVar()
-        self.sp_filter_var = tk.StringVar(value="All")
         self.sp_results: list[dict] = []
         self.sp_playlist_title: str | None = None
-        self.sp_end = 100
 
         self._build_ui()
         self._show_loading_screen()
-        self.root.after(950, self._finish_loading_screen)
-        self.root.after(1200, self._maybe_show_startup_guide)
+        self.root.after(900, self._finish_loading_screen)
+        self.root.after(1150, self._maybe_show_startup_guide)
 
-    def _resource_path(self, name: str) -> Path:
-        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-        return base / name
+    def _ytdlp_cmd(self, extra_args: list[str]) -> list[str]:
+        if self.ytdlp_bin:
+            return [self.ytdlp_bin, *extra_args]
+        if getattr(sys, "frozen", False):
+            return [sys.executable, "--ytdlp", *extra_args]
+        return [sys.executable, "-m", "yt_dlp", *extra_args]
+
+    def _ytdlp_ready(self) -> bool:
+        if self.ytdlp_bin:
+            return True
+        try:
+            import yt_dlp  # noqa: F401
+            return True
+        except ImportError:
+            return False
 
     def _apply_window_icon(self):
+        if os.name == "nt":
+            try:
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("com.pocketmedia.studio")
+            except Exception:
+                pass
         try:
-            ico = self._resource_path("app_icon.ico")
+            ico = resource_path("app_icon.ico")
             if os.name == "nt" and ico.exists():
                 self.root.iconbitmap(str(ico))
-            png = self._resource_path("logo.png")
-            if HAS_PIL and png.exists():
-                self._tk_logo = ImageTk.PhotoImage(Image.open(png).resize((38, 38)))
-                self.root.iconphoto(True, self._tk_logo)
         except Exception:
             pass
 
-    def _apply_visual_theme(self):
-        """Apply a clean, consistent Windows theme with clear selection states."""
-        palette = {
-            "window": "#F4F7FB",
-            "surface": "#FFFFFF",
-            "text": "#172033",
-            "muted": "#65738A",
-            "accent": "#3157D5",
-            "accent_hover": "#2647B8",
-            "border": "#D9E1EE",
-            "selected": "#E4ECFF",
-        }
-        self.root.configure(bg=palette["window"])
-        style = ttk.Style(self.root)
-        try:
-            style.theme_use("clam")
-        except tk.TclError:
-            pass
-        style.configure("TFrame", background=palette["window"])
-        style.configure("Card.TFrame", background=palette["surface"])
-        style.configure("TLabel", background=palette["window"], foreground=palette["text"], font=("Segoe UI", 9))
-        style.configure("Muted.TLabel", background=palette["window"], foreground=palette["muted"])
-        style.configure("Title.TLabel", background=palette["window"], foreground=palette["text"], font=("Segoe UI", 17, "bold"))
-        style.configure("TLabelframe", background=palette["window"], bordercolor=palette["border"])
-        style.configure("TLabelframe.Label", background=palette["window"], foreground=palette["muted"], font=("Segoe UI", 9, "bold"))
-        style.configure("TButton", font=("Segoe UI", 9), padding=(10, 6))
-        style.map("TButton", background=[("active", palette["selected"])], foreground=[("disabled", "#9AA5B5")])
-        style.configure("Accent.TButton", background=palette["accent"], foreground="#FFFFFF", font=("Segoe UI", 9, "bold"), padding=(12, 7), borderwidth=0)
-        style.map("Accent.TButton", background=[("disabled", "#AAB7DB"), ("active", palette["accent_hover"]), ("!disabled", palette["accent"])], foreground=[("!disabled", "#FFFFFF")])
-        style.configure("TNotebook", background=palette["window"], borderwidth=0)
-        style.configure("TNotebook.Tab", background="#E9EEF6", foreground=palette["muted"], padding=(16, 9), font=("Segoe UI", 9, "bold"))
-        style.map("TNotebook.Tab", background=[("selected", palette["surface"]), ("active", palette["selected"])], foreground=[("selected", palette["accent"])])
-        style.configure("Treeview", background=palette["surface"], fieldbackground=palette["surface"], foreground=palette["text"], rowheight=30, bordercolor=palette["border"], borderwidth=1, font=("Segoe UI", 9))
-        style.map("Treeview", background=[("selected", palette["selected"])], foreground=[("selected", palette["text"])])
-        style.configure("Treeview.Heading", background="#EDF2F8", foreground=palette["muted"], font=("Segoe UI", 9, "bold"), padding=(8, 7), relief="flat")
-        style.map("Treeview.Heading", background=[("active", palette["selected"])])
-
     def _show_loading_screen(self):
-        self._splash = tk.Toplevel(self.root)
+        self._splash = ctk.CTkToplevel(self.root)
         self._splash.overrideredirect(True)
-        self._splash.configure(bg="#10182B")
-        width, height = 480, 360
+        self._splash.configure(fg_color="#090D1A")
+        width, height = 460, 350
         x = max(0, (self._splash.winfo_screenwidth() - width) // 2)
         y = max(0, (self._splash.winfo_screenheight() - height) // 2)
         self._splash.geometry(f"{width}x{height}+{x}+{y}")
 
-        content = tk.Frame(self._splash, bg="#10182B", padx=36, pady=30)
-        content.pack(fill=tk.BOTH, expand=True)
+        card = ctk.CTkFrame(self._splash, fg_color="#0E1528", corner_radius=20, border_width=1, border_color=BORDER_SUBTLE)
+        card.pack(fill="both", expand=True, padx=4, pady=4)
+
         if HAS_PIL:
             try:
-                logo = Image.open(self._resource_path("logo.png")).convert("RGBA")
-                logo.thumbnail((132, 132), Image.Resampling.LANCZOS)
-                self._splash_logo = ImageTk.PhotoImage(logo)
-                tk.Label(content, image=self._splash_logo, bg="#10182B", borderwidth=0).pack(pady=(0, 16))
+                img = Image.open(resource_path("logo.png")).convert("RGBA")
+                self._splash_ctk_logo = ctk.CTkImage(light_image=img, dark_image=img, size=(112, 112))
+                ctk.CTkLabel(card, image=self._splash_ctk_logo, text="").pack(pady=(34, 14))
             except Exception:
                 pass
-        tk.Label(content, text="PocketMedia Studio", bg="#10182B", fg="#FFFFFF", font=("Segoe UI", 20, "bold")).pack()
-        tk.Label(content, text="Getting your media workspace ready", bg="#10182B", fg="#AEBBD2", font=("Segoe UI", 10)).pack(pady=(8, 18))
-        creator = tk.Label(content, text="Built by Krishna  ·  @krishna_shade", bg="#10182B", fg="#D2DDF0", font=("Segoe UI", 9), cursor="hand2")
-        creator.pack(pady=(0, 14))
-        creator.bind("<Button-1>", lambda _event: webbrowser.open("https://www.instagram.com/krishna_shade/"))
-        self._splash_progress = ttk.Progressbar(content, mode="indeterminate", length=190)
-        self._splash_progress.pack()
-        self._splash_progress.start(12)
+
+        ctk.CTkLabel(card, text=APP_NAME, font=ctk.CTkFont(family="Segoe UI", size=24, weight="bold"), text_color=TEXT_PRIMARY).pack()
+        ctk.CTkLabel(card, text="Getting your media workspace ready…", font=ctk.CTkFont(family="Segoe UI", size=12), text_color=TEXT_MUTED).pack(pady=(6, 8))
+
+        creator = ctk.CTkLabel(card, text="Built by Krishna · @krishna_shade", font=ctk.CTkFont(family="Segoe UI", size=11), text_color=ACCENT_BLUE, cursor="hand2")
+        creator.pack(pady=(0, 18))
+        creator.bind("<Button-1>", lambda _e: webbrowser.open("https://www.instagram.com/krishna_shade/"))
+
+        self._splash_bar = ctk.CTkProgressBar(card, width=220, height=6, mode="indeterminate", progress_color=ACCENT_BLUE)
+        self._splash_bar.pack()
+        self._splash_bar.start()
         self._splash.lift()
 
     def _finish_loading_screen(self):
-        if hasattr(self, "_splash_progress"):
-            self._splash_progress.stop()
+        if hasattr(self, "_splash_bar"):
+            self._splash_bar.stop()
         if hasattr(self, "_splash") and self._splash.winfo_exists():
             self._splash.destroy()
         self.root.deiconify()
@@ -302,32 +373,37 @@ class PocketMediaStudioApp:
         self.show_guide_dialog()
 
     def show_guide_dialog(self):
-        win = tk.Toplevel(self.root)
-        win.title("PocketMedia Studio — Quick Start Guide")
-        win.geometry("600x470")
+        win = ctk.CTkToplevel(self.root)
+        win.title(f"{APP_NAME} — Quick Start Guide")
+        win.geometry("640x520")
+        win.configure(fg_color=BG_WINDOW)
         win.transient(self.root)
 
-        frame = ttk.Frame(win, padding=18)
-        frame.pack(fill=tk.BOTH, expand=True)
+        wrap = ctk.CTkFrame(win, fg_color="transparent")
+        wrap.pack(fill="both", expand=True, padx=22, pady=20)
 
-        ttk.Label(frame, text="Welcome to PocketMedia Studio", font=("Segoe UI", 15, "bold")).pack(anchor=tk.W)
-        ttk.Label(frame, text="Quick Start Guide for YP3, HD/4K Video & Playlist Downloads").pack(anchor=tk.W, pady=(2, 10))
+        ctk.CTkLabel(wrap, text=f"Welcome to {APP_NAME}", font=ctk.CTkFont(size=20, weight="bold"), text_color=TEXT_PRIMARY).pack(anchor="w")
+        ctk.CTkLabel(wrap, text="All-in-one YP3, 4K Video, YouTube & Spotify Playlist Suite (Built-in FFmpeg)", font=ctk.CTkFont(size=12), text_color=TEXT_MUTED).pack(anchor="w", pady=(2, 14))
+
+        scroll = ctk.CTkScrollableFrame(wrap, fg_color=BG_PANEL, corner_radius=12)
+        scroll.pack(fill="both", expand=True)
 
         steps = [
-            ("1. From Computer", "Add video files or folders, select a trim mode (full video, a min:sec range, from a time to the end, or from the beginning to a time), choose an output format, and batch convert."),
-            ("2. YouTube Tab", "Search YouTube with All / Artist / Videos / Playlist filters (100+ results with Load More), preview before downloading, or paste a YouTube playlist URL to export all songs into a .zip."),
-            ("3. Spotify Tab", "Paste a public Spotify playlist link, load its tracks in order, then download them into a named .zip archive."),
-            ("4. Format Picker & Downloads Bar", "Press Download on any search result to pick YP3, 360p-4K, 60 FPS, or Audio-Only bitrates (96-320 kbps), and monitor progress in the right-hand Downloads bar."),
+            ("1. From Computer", "Add video files or entire folders. Set your default format (YP3 128×160 AVI, 360p–4K MP4, 30/60 FPS, or MP3/M4A/WAV) or customize each video's trim range & format with Options."),
+            ("2. YouTube Tab", "Search with All, Artist, Videos, or Playlist filters (100+ results with Load More). Preview videos before downloading or paste a YouTube playlist URL to save all tracks into a .zip."),
+            ("3. Spotify Tab", "Paste a public Spotify playlist link to load all tracks in order, preview tracks, and export the entire playlist into a named .zip archive."),
+            ("4. Built-In Tools", "Use the Tools tab for lossless MP4 Repair & Remux, Music Library Cleanup (tag-based renaming), and the MP3 Name Fixer Web UI — zero terminal setup required."),
         ]
         for title, desc in steps:
-            box = ttk.LabelFrame(frame, text=title, padding=8)
-            box.pack(fill=tk.X, pady=4)
-            ttk.Label(box, text=desc, wraplength=540, justify=tk.LEFT).pack(anchor=tk.W)
+            card = ctk.CTkFrame(scroll, fg_color=BG_CARD, corner_radius=10, border_width=1, border_color=BORDER_SUBTLE)
+            card.pack(fill="x", padx=8, pady=6)
+            ctk.CTkLabel(card, text=title, font=ctk.CTkFont(size=13, weight="bold"), text_color=TEXT_PRIMARY).pack(anchor="w", padx=14, pady=(10, 2))
+            ctk.CTkLabel(card, text=desc, font=ctk.CTkFont(size=12), text_color=TEXT_MUTED, wraplength=540, justify="left").pack(anchor="w", padx=14, pady=(0, 10))
 
-        bottom = ttk.Frame(frame)
-        bottom.pack(fill=tk.X, pady=(12, 0))
+        bottom = ctk.CTkFrame(wrap, fg_color="transparent")
+        bottom.pack(fill="x", pady=(14, 0))
         hide_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(bottom, text="Don't show automatically on startup", variable=hide_var).pack(side=tk.LEFT)
+        ctk.CTkCheckBox(bottom, text="Don't show automatically on startup", variable=hide_var, text_color=TEXT_MUTED).pack(side="left")
 
         def close_guide():
             try:
@@ -341,189 +417,327 @@ class PocketMediaStudioApp:
                 pass
             win.destroy()
 
-        ttk.Button(bottom, text="Get Started", command=close_guide).pack(side=tk.RIGHT)
+        ctk.CTkButton(bottom, text="Get Started", command=close_guide, fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, corner_radius=8).pack(side="right")
 
     def _build_ui(self):
-        header = ttk.Frame(self.root, padding=(14, 10))
-        header.pack(fill=tk.X)
+        # Top Header
+        header = ctk.CTkFrame(self.root, fg_color=BG_PANEL, corner_radius=0, height=70)
+        header.pack(fill="x")
+        header.pack_propagate(False)
 
-        if hasattr(self, "_tk_logo"):
-            ttk.Label(header, image=self._tk_logo).pack(side=tk.LEFT, padx=(0, 10))
-        ttk.Label(header, text="PocketMedia Studio", style="Title.TLabel").pack(side=tk.LEFT)
-        creator = ttk.Label(header, text="Built by Krishna  ·  @krishna_shade", cursor="hand2")
-        creator.pack(side=tk.LEFT, padx=(12, 0))
-        creator.bind("<Button-1>", lambda _event: webbrowser.open("https://www.instagram.com/krishna_shade/"))
+        brand_box = ctk.CTkFrame(header, fg_color="transparent")
+        brand_box.pack(side="left", padx=18, pady=10)
+        if HAS_PIL:
+            try:
+                img = Image.open(resource_path("logo.png")).convert("RGBA")
+                self._hdr_logo = ctk.CTkImage(light_image=img, dark_image=img, size=(40, 40))
+                ctk.CTkLabel(brand_box, image=self._hdr_logo, text="").pack(side="left", padx=(0, 12))
+            except Exception:
+                pass
 
-        right_hdr = ttk.Frame(header)
-        right_hdr.pack(side=tk.RIGHT)
-        ttk.Button(right_hdr, text="Quick Start Guide", command=self.show_guide_dialog).pack(side=tk.LEFT, padx=(0, 10))
-        status_txt = f"FFmpeg: {'Ready' if self.ffmpeg_bin else 'Missing'} | yt-dlp: {'Ready' if self.ytdlp_bin else 'Missing'}"
-        ttk.Label(right_hdr, text=status_txt).pack(side=tk.LEFT)
+        title_col = ctk.CTkFrame(brand_box, fg_color="transparent")
+        title_col.pack(side="left")
+        ctk.CTkLabel(title_col, text=APP_NAME, font=ctk.CTkFont(size=18, weight="bold"), text_color=TEXT_PRIMARY).pack(anchor="w")
+        ctk.CTkLabel(title_col, text=f"v{APP_VERSION} · Built by Krishna (@krishna_shade)", font=ctk.CTkFont(size=11), text_color=TEXT_MUTED).pack(anchor="w")
 
-        preset_bar = ttk.Frame(self.root, padding=(14, 6))
-        preset_bar.pack(fill=tk.X)
-
-        ttk.Label(preset_bar, text="Format:").pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Combobox(preset_bar, textvariable=self.preset_var, values=PRESETS, state="readonly", width=22).pack(side=tk.LEFT, padx=(0, 12))
-
-        ttk.Label(preset_bar, text="YP3 Detail:").pack(side=tk.LEFT, padx=(0, 6))
-        self.yp3_detail_combo = ttk.Combobox(preset_bar, textvariable=self.yp3_detail_var, values=("Standard", "Enhanced Detail"), state="readonly", width=17)
-        self.yp3_detail_combo.pack(side=tk.LEFT, padx=(0, 12))
-        self.preset_var.trace_add("write", lambda *_: self._update_yp3_detail_control())
-        self._update_yp3_detail_control()
-
-        ttk.Label(preset_bar, text="FPS:").pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Combobox(preset_bar, textvariable=self.fps_var, values=FPS_OPTIONS, state="readonly", width=12).pack(side=tk.LEFT, padx=(0, 12))
-
-        ttk.Label(preset_bar, text="Audio Bitrate:").pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Combobox(preset_bar, textvariable=self.bitrate_var, values=BITRATES, state="readonly", width=8).pack(side=tk.LEFT, padx=(0, 12))
-
-        ttk.Label(preset_bar, text="Output Folder:").pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Entry(preset_bar, textvariable=self.output_dir_var, width=32).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(preset_bar, text="Browse...", command=self.choose_output_dir).pack(side=tk.LEFT)
-
-        # Main workspace: 3 separate tabs on left + Downloads bar on right
-        main_paned = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
-        main_paned.pack(fill=tk.BOTH, expand=True, padx=12, pady=8)
-
-        left_pane = ttk.Frame(main_paned)
-        right_pane = ttk.Frame(main_paned, width=300)
-        main_paned.add(left_pane, weight=4)
-        main_paned.add(right_pane, weight=1)
-
-        self.notebook = ttk.Notebook(left_pane)
-        self.notebook.pack(fill=tk.BOTH, expand=True)
-
-        self.local_tab = ttk.Frame(self.notebook)
-        self.yt_tab = ttk.Frame(self.notebook)
-        self.sp_tab = ttk.Frame(self.notebook)
-        self.tools_tab = ttk.Frame(self.notebook)
-        self.notebook.add(self.local_tab, text="From Computer")
-        self.notebook.add(self.yt_tab, text="YouTube")
-        self.notebook.add(self.sp_tab, text="Spotify")
-        self.notebook.add(self.tools_tab, text="Tools")
-
-        self._build_local_tab()
-        self.yt_widgets = self._build_online_tab(
-            self.yt_tab, platform="youtube", query_var=self.yt_query_var, filter_var=self.yt_filter_var
+        # Mode Switcher
+        self.mode_switcher = ctk.CTkSegmentedButton(
+            header,
+            values=["From Computer", "YouTube", "Spotify", "Tools"],
+            variable=self.active_mode_var,
+            command=self._on_mode_change,
+            selected_color=ACCENT_BLUE,
+            selected_hover_color=ACCENT_BLUE_HOVER,
+            unselected_color=BG_CARD,
+            unselected_hover_color=BG_ELEVATED,
+            fg_color=BG_CARD,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            height=34,
         )
-        self.sp_widgets = self._build_online_tab(
-            self.sp_tab, platform="spotify", query_var=self.sp_query_var, filter_var=self.sp_filter_var
+        self.mode_switcher.pack(side="left", padx=28)
+
+        # Status & Guide on right
+        right_hdr = ctk.CTkFrame(header, fg_color="transparent")
+        right_hdr.pack(side="right", padx=18)
+
+        tools_ready = bool(self.ffmpeg_bin and self._ytdlp_ready())
+        bundled = is_bundled_bin(self.ffmpeg_bin)
+        badge_text = "● All Tools Built-In" if (tools_ready and bundled) else ("● FFmpeg & yt-dlp Ready" if tools_ready else "● Missing FFmpeg")
+        badge_color = "#132E22" if tools_ready else "#3B181E"
+        badge_fg = ACCENT_GREEN if tools_ready else ACCENT_RED
+
+        badge = ctk.CTkLabel(
+            right_hdr,
+            text=badge_text,
+            fg_color=badge_color,
+            text_color=badge_fg,
+            corner_radius=999,
+            padx=12,
+            pady=4,
+            font=ctk.CTkFont(size=11, weight="bold"),
         )
-        self._build_tools_tab()
+        badge.pack(side="right", padx=(10, 0))
 
-        # Persistent Right-hand Downloads Sidebar
-        hdr = ttk.Frame(right_pane, padding=(6, 4))
-        hdr.pack(fill=tk.X)
-        ttk.Label(hdr, text="Downloads Queue", font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT)
-        ttk.Button(hdr, text="Clear Done", command=self.clear_done_queue).pack(side=tk.RIGHT)
+        ctk.CTkButton(
+            right_hdr,
+            text="Quick Start Guide",
+            command=self.show_guide_dialog,
+            fg_color=BG_CARD,
+            hover_color=BG_ELEVATED,
+            border_width=1,
+            border_color=BORDER_SUBTLE,
+            width=124,
+            height=32,
+        ).pack(side="right")
 
-        self.queue_tree = ttk.Treeview(right_pane, columns=("item", "state"), show="headings")
-        self.queue_tree.heading("item", text="Title")
-        self.queue_tree.heading("state", text="Status")
-        self.queue_tree.column("item", width=175)
-        self.queue_tree.column("state", width=110)
-        self.queue_tree.pack(fill=tk.BOTH, expand=True, padx=4, pady=(0, 6))
+        # Main workspace: Active Tab (left) + Persistent Downloads Sidebar (right)
+        workspace = ctk.CTkFrame(self.root, fg_color="transparent")
+        workspace.pack(fill="both", expand=True, padx=14, pady=12)
 
-    def _build_tools_tab(self):
-        frame = ttk.Frame(self.tools_tab, padding=18)
-        frame.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(frame, text="MP4 Repair & Remux", font=("Segoe UI", 17, "bold")).pack(anchor=tk.W)
-        ttk.Label(frame, text="Repackage MKV or mislabeled videos as MP4 without re-encoding, or use the normal converter for H.264/AAC compatibility.", wraplength=760, foreground="#65738A").pack(anchor=tk.W, pady=(4, 14))
-        row = ttk.Frame(frame); row.pack(fill=tk.X)
-        self.remux_input_var = tk.StringVar()
-        ttk.Entry(row, textvariable=self.remux_input_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
-        ttk.Button(row, text="Choose Video…", command=self._choose_remux_input).pack(side=tk.LEFT)
-        row2 = ttk.Frame(frame); row2.pack(fill=tk.X, pady=(10, 0))
-        self.remux_output_var = tk.StringVar()
-        ttk.Entry(row2, textvariable=self.remux_output_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
-        ttk.Button(row2, text="Output…", command=self._choose_remux_output).pack(side=tk.LEFT)
-        self.remux_status = tk.StringVar(value="Select a source and output path.")
-        ttk.Label(frame, textvariable=self.remux_status, foreground="#3157D5", wraplength=760).pack(anchor=tk.W, pady=12)
-        actions = ttk.Frame(frame); actions.pack(fill=tk.X, pady=(4, 20))
-        ttk.Button(actions, text="Create MP4 · Copy Streams", style="Accent.TButton", command=self._run_remux).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(actions, text="MP3 Name Fixer…", command=self._launch_mp3_fixer).pack(side=tk.LEFT)
-        ttk.Label(frame, text="The MP3 Name Fixer scans all folders, previews proposed names and collision warnings, and applies only selected renames. Its complete guide is in the bundled MP3-Name-Fixer folder.", wraplength=760, foreground="#65738A").pack(anchor=tk.W)
+        self.main_container = ctk.CTkFrame(workspace, fg_color=BG_PANEL, corner_radius=14, border_width=1, border_color=BORDER_SUBTLE)
+        self.main_container.pack(side="left", fill="both", expand=True, padx=(0, 12))
 
-    def _choose_remux_input(self):
-        path = filedialog.askopenfilename(title="Choose video to remux", filetypes=[("Video files", "*.mkv *.mp4 *.mov *.avi *.webm *.m4v"), ("All files", "*.*")])
-        if path:
-            self.remux_input_var.set(path)
-            self.remux_output_var.set(str(Path(path).with_name(Path(path).stem + "_Fixed.mp4")))
+        self.sidebar = ctk.CTkFrame(workspace, fg_color=BG_PANEL, corner_radius=14, border_width=1, border_color=BORDER_SUBTLE, width=310)
+        self.sidebar.pack(side="right", fill="y")
+        self.sidebar.pack_propagate(False)
+        self._build_sidebar()
 
-    def _choose_remux_output(self):
-        path = filedialog.asksaveasfilename(title="Save MP4 as", defaultextension=".mp4", filetypes=[("MP4 Video", "*.mp4")])
-        if path: self.remux_output_var.set(path)
+        # Build the 4 pages inside main_container
+        self.pages: dict[str, ctk.CTkFrame] = {
+            "From Computer": ctk.CTkFrame(self.main_container, fg_color="transparent"),
+            "YouTube": ctk.CTkFrame(self.main_container, fg_color="transparent"),
+            "Spotify": ctk.CTkFrame(self.main_container, fg_color="transparent"),
+            "Tools": ctk.CTkFrame(self.main_container, fg_color="transparent"),
+        }
 
-    def _run_remux(self):
-        source, output = self.remux_input_var.get().strip(), self.remux_output_var.get().strip()
-        if not self.ffmpeg_bin or not Path(source).is_file() or not output:
-            messagebox.showerror("Choose Files", "Choose a valid input video and output MP4 first."); return
-        self.remux_status.set("Remuxing streams without re-encoding…")
-        def worker():
-            args = [self.ffmpeg_bin, "-y", "-i", source, "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-movflags", "+faststart", output]
-            result = subprocess.run(args, capture_output=True, text=True, creationflags=subprocess_flags())
-            def finish():
-                if result.returncode == 0: self.remux_status.set(f"MP4 created: {output}")
-                else:
-                    self.remux_status.set("Stream copy failed. Use From Computer → MP4 format to re-encode unsupported codecs.")
-                    messagebox.showerror("Remux Failed", (result.stderr or "FFmpeg could not remux this file.")[-1800:])
-            self.root.after(0, finish)
-        threading.Thread(target=worker, daemon=True).start()
+        self._build_local_page(self.pages["From Computer"])
+        self.yt_widgets = self._build_online_page(self.pages["YouTube"], platform="youtube")
+        self.sp_widgets = self._build_online_page(self.pages["Spotify"], platform="spotify")
+        self._build_tools_page(self.pages["Tools"])
 
-    def _launch_mp3_fixer(self):
-        script = self._resource_path("MP3-Name-Fixer") / "web_ui.py"
-        if not script.exists():
-            messagebox.showerror("MP3 Name Fixer Missing", "The fixer files are missing from this setup bundle."); return
-        try:
-            subprocess.Popen([sys.executable, "-u", str(script)], cwd=str(script.parent), creationflags=subprocess_flags())
-        except Exception as exc: messagebox.showerror("Could Not Launch Fixer", str(exc))
+        self._on_mode_change("From Computer")
+
+    def _on_mode_change(self, value: str):
+        for page in self.pages.values():
+            page.pack_forget()
+        self.pages[value].pack(fill="both", expand=True, padx=14, pady=14)
+
+    def _build_sidebar(self):
+        hdr = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        hdr.pack(fill="x", padx=14, pady=(14, 8))
+        ctk.CTkLabel(hdr, text="Downloads Queue", font=ctk.CTkFont(size=14, weight="bold"), text_color=TEXT_PRIMARY).pack(side="left")
+        ctk.CTkButton(
+            hdr,
+            text="Clear Done",
+            command=self.clear_done_queue,
+            fg_color="transparent",
+            hover_color=BG_ELEVATED,
+            text_color=TEXT_MUTED,
+            width=76,
+            height=26,
+            font=ctk.CTkFont(size=11),
+        ).pack(side="right")
+
+        folder_bar = ctk.CTkFrame(self.sidebar, fg_color=BG_CARD, corner_radius=10)
+        folder_bar.pack(fill="x", padx=12, pady=(0, 8))
+        ctk.CTkLabel(folder_bar, text="Save Folder:", font=ctk.CTkFont(size=11, weight="bold"), text_color=TEXT_MUTED).pack(anchor="w", padx=10, pady=(8, 2))
+        row = ctk.CTkFrame(folder_bar, fg_color="transparent")
+        row.pack(fill="x", padx=10, pady=(0, 8))
+        self.out_lbl = ctk.CTkLabel(row, textvariable=self.output_dir_var, font=ctk.CTkFont(size=11), text_color=TEXT_PRIMARY, anchor="w")
+        self.out_lbl.pack(side="left", fill="x", expand=True)
+        ctk.CTkButton(row, text="Change", width=62, height=24, command=self.choose_output_dir, fg_color=BG_ELEVATED, hover_color=ACCENT_BLUE).pack(side="right", padx=(4, 0))
+        ctk.CTkButton(row, text="Open", width=50, height=24, command=self.open_output_dir, fg_color=BG_ELEVATED, hover_color=ACCENT_BLUE).pack(side="right", padx=(4, 0))
+
+        self.queue_scroll = ctk.CTkScrollableFrame(self.sidebar, fg_color="transparent")
+        self.queue_scroll.pack(fill="both", expand=True, padx=8, pady=(0, 10))
+        self.queue_empty_lbl = ctk.CTkLabel(
+            self.queue_scroll,
+            text="No downloads queued yet.\nSearch YouTube or load a Spotify playlist to begin.",
+            font=ctk.CTkFont(size=12),
+            text_color=TEXT_MUTED,
+            wraplength=240,
+            justify="center",
+        )
+        self.queue_empty_lbl.pack(pady=60)
+
+    def _upsert_queue_card(self, qid: str, title: str, state: str, progress: float | None = None):
+        if hasattr(self, "queue_empty_lbl") and self.queue_empty_lbl.winfo_exists():
+            self.queue_empty_lbl.pack_forget()
+        if qid not in self.queue_widgets:
+            card = ctk.CTkFrame(self.queue_scroll, fg_color=BG_CARD, corner_radius=10, border_width=1, border_color=BORDER_SUBTLE)
+            card.pack(fill="x", padx=4, pady=4)
+            t_lbl = ctk.CTkLabel(card, text=title, font=ctk.CTkFont(size=12, weight="bold"), text_color=TEXT_PRIMARY, anchor="w", wraplength=245, justify="left")
+            t_lbl.pack(anchor="w", padx=10, pady=(8, 4))
+            s_lbl = ctk.CTkLabel(card, text=state, font=ctk.CTkFont(size=11), text_color=TEXT_MUTED, anchor="w")
+            s_lbl.pack(anchor="w", padx=10, pady=(0, 6))
+            p_bar = ctk.CTkProgressBar(card, height=5, progress_color=ACCENT_BLUE)
+            p_bar.set(0)
+            self.queue_widgets[qid] = {"card": card, "title": t_lbl, "state": s_lbl, "bar": p_bar}
+
+        w = self.queue_widgets[qid]
+        color = ACCENT_GREEN if state == "Done" else (ACCENT_RED if state in ("Failed", "Missing tools") else TEXT_MUTED)
+        w["state"].configure(text=state, text_color=color)
+        if progress is not None:
+            if not w["bar"].winfo_ismapped():
+                w["bar"].pack(fill="x", padx=10, pady=(0, 8))
+            w["bar"].set(max(0.0, min(1.0, progress)))
+        elif state == "Done":
+            w["bar"].configure(progress_color=ACCENT_GREEN)
+            w["bar"].set(1.0)
+            if not w["bar"].winfo_ismapped():
+                w["bar"].pack(fill="x", padx=10, pady=(0, 8))
+
+    def clear_done_queue(self):
+        for qid in list(self.queue_widgets.keys()):
+            if self.queue_widgets[qid]["state"].cget("text") == "Done":
+                self.queue_widgets[qid]["card"].destroy()
+                del self.queue_widgets[qid]
+
+    # MARK: - Local Tab
+
+    def _build_local_page(self, parent: ctk.CTkFrame):
+        # Defaults row
+        defaults = ctk.CTkFrame(parent, fg_color=BG_CARD, corner_radius=12, border_width=1, border_color=BORDER_SUBTLE)
+        defaults.pack(fill="x", pady=(0, 10))
+
+        row1 = ctk.CTkFrame(defaults, fg_color="transparent")
+        row1.pack(fill="x", padx=12, pady=10)
+
+        ctk.CTkLabel(row1, text="Format:", font=ctk.CTkFont(size=12, weight="bold"), text_color=TEXT_MUTED).pack(side="left", padx=(0, 6))
+        ctk.CTkOptionMenu(row1, values=PRESETS, variable=self.preset_var, command=lambda _v: self._update_yp3_detail_control(), width=185, fg_color=BG_ELEVATED, button_color=ACCENT_BLUE).pack(side="left", padx=(0, 12))
+
+        ctk.CTkLabel(row1, text="YP3 Detail:", font=ctk.CTkFont(size=12, weight="bold"), text_color=TEXT_MUTED).pack(side="left", padx=(0, 6))
+        self.yp3_detail_menu = ctk.CTkOptionMenu(row1, values=["Standard", "Enhanced Detail"], variable=self.yp3_detail_var, width=145, fg_color=BG_ELEVATED, button_color=ACCENT_BLUE)
+        self.yp3_detail_menu.pack(side="left", padx=(0, 12))
+
+        ctk.CTkLabel(row1, text="FPS:", font=ctk.CTkFont(size=12, weight="bold"), text_color=TEXT_MUTED).pack(side="left", padx=(0, 6))
+        ctk.CTkOptionMenu(row1, values=FPS_OPTIONS, variable=self.fps_var, width=120, fg_color=BG_ELEVATED, button_color=ACCENT_BLUE).pack(side="left", padx=(0, 12))
+
+        ctk.CTkLabel(row1, text="Audio:", font=ctk.CTkFont(size=12, weight="bold"), text_color=TEXT_MUTED).pack(side="left", padx=(0, 6))
+        ctk.CTkOptionMenu(row1, values=BITRATES, variable=self.bitrate_var, width=90, fg_color=BG_ELEVATED, button_color=ACCENT_BLUE).pack(side="left")
+
+        # Actions bar
+        bar = ctk.CTkFrame(parent, fg_color="transparent")
+        bar.pack(fill="x", pady=(0, 10))
+        ctk.CTkButton(bar, text="+ Add Videos…", command=self.add_local_videos, fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, width=126).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(bar, text="Add Folder…", command=self.add_local_folder, fg_color=BG_CARD, hover_color=BG_ELEVATED, border_width=1, border_color=BORDER_SUBTLE, width=116).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(bar, text="Clear List", command=self.clear_local, fg_color=BG_CARD, hover_color=BG_ELEVATED, border_width=1, border_color=BORDER_SUBTLE, width=96).pack(side="left")
+
+        self.convert_local_btn = ctk.CTkButton(
+            bar,
+            text="▶ Convert All",
+            command=self.convert_local_all,
+            fg_color=ACCENT_GREEN,
+            hover_color="#16A34A",
+            text_color="#06210E",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            width=140,
+        )
+        self.convert_local_btn.pack(side="right")
+
+        self.local_scroll = ctk.CTkScrollableFrame(parent, fg_color=BG_WINDOW, corner_radius=12, border_width=1, border_color=BORDER_SUBTLE)
+        self.local_scroll.pack(fill="both", expand=True)
+
+        self.local_empty_box = ctk.CTkFrame(self.local_scroll, fg_color="transparent")
+        self.local_empty_box.pack(expand=True, pady=120)
+        ctk.CTkLabel(self.local_empty_box, text="Add MP4, MOV, MKV, AVI, WebM or Any Video Files", font=ctk.CTkFont(size=16, weight="bold"), text_color=TEXT_PRIMARY).pack()
+        ctk.CTkLabel(self.local_empty_box, text="Click '+ Add Videos…' or 'Add Folder…' above. Customize trim range, format, and output name per video.", font=ctk.CTkFont(size=12), text_color=TEXT_MUTED).pack(pady=(6, 0))
 
     def _update_yp3_detail_control(self):
-        state = "readonly" if self.preset_var.get() == PRESETS[0] else "disabled"
-        self.yp3_detail_combo.configure(state=state)
+        state = "normal" if self.preset_var.get() == PRESETS[0] else "disabled"
+        self.yp3_detail_menu.configure(state=state)
 
-    def _build_local_tab(self):
-        bar = ttk.Frame(self.local_tab, padding=8)
-        bar.pack(fill=tk.X)
-        ttk.Button(bar, text="Add Videos...", command=self.add_local_videos).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(bar, text="Add Folder...", command=self.add_local_folder).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(bar, text="Preview Selected", command=self.preview_selected_local).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(bar, text="Video Options...", command=self.edit_selected_local_options).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(bar, text="Clear List", command=self.clear_local).pack(side=tk.LEFT)
-        self.convert_local_button = ttk.Button(bar, text="Convert All · 10 slots", style="Accent.TButton", command=self.convert_local_all)
-        self.convert_local_button.pack(side=tk.RIGHT)
-        ttk.Label(self.local_tab, text="Use Video Options on each row to set its own format, clip range, and output name. Up to 10 conversions run at once.", foreground="#65738A").pack(anchor=tk.W, padx=10, pady=(0, 5))
+    def choose_output_dir(self):
+        chosen = filedialog.askdirectory(title="Select Output Folder")
+        if chosen:
+            self.output_dir_var.set(chosen)
 
-        cols = ("file", "clip", "format", "output", "status", "options")
-        self.local_tree = ttk.Treeview(self.local_tab, columns=cols, show="headings")
-        self.local_tree.heading("file", text="Source File")
-        self.local_tree.heading("clip", text="Clip")
-        self.local_tree.heading("format", text="Format")
-        self.local_tree.heading("output", text="Output File")
-        self.local_tree.heading("status", text="Status")
-        self.local_tree.heading("options", text="Options")
-        self.local_tree.tag_configure("new-row", background="#E4ECFF")
-        self.local_tree.column("file", width=210)
-        self.local_tree.column("clip", width=130)
-        self.local_tree.column("format", width=145)
-        self.local_tree.column("output", width=230)
-        self.local_tree.column("status", width=100)
-        self.local_tree.column("options", width=76, anchor=tk.CENTER, stretch=False)
-        self.local_tree.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
-        self.local_tree.bind("<Double-1>", self._on_local_tree_double_click)
-        self.local_tree.bind("<ButtonRelease-1>", self._on_local_tree_click)
+    def open_output_dir(self):
+        out_dir = Path(self.output_dir_var.get())
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            os.startfile(str(out_dir))
 
-    def _on_local_tree_double_click(self, event):
-        if self.local_tree.identify_column(event.x) != "#6":
-            self.edit_selected_local_options()
+    def add_local_videos(self):
+        paths = filedialog.askopenfilenames(
+            title="Select Videos",
+            filetypes=[("Video Files", "*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.flv *.wmv *.ts *.3gp *.mpg *.mpeg"), ("All Files", "*.*")],
+        )
+        for p in paths:
+            self._append_local_file(Path(p))
 
-    def _on_local_tree_click(self, event):
-        row = self.local_tree.identify_row(event.y)
-        column = self.local_tree.identify_column(event.x)
-        if row and column == "#6":
-            self.local_tree.selection_set(row)
-            self.root.after(1, self.edit_selected_local_options)
+    def add_local_folder(self):
+        folder = filedialog.askdirectory(title="Select Folder of Videos")
+        if not folder:
+            return
+        for root_dir, _, files in os.walk(folder):
+            for name in sorted(files):
+                p = Path(root_dir) / name
+                if p.suffix.lower() in VIDEO_EXTENSIONS:
+                    self._append_local_file(p)
+
+    def _append_local_file(self, path: Path):
+        if self.local_empty_box.winfo_ismapped():
+            self.local_empty_box.pack_forget()
+        self.local_files.append(path)
+        key = f"{path}::{uuid.uuid4()}"
+        config = {
+            "source": path,
+            "output_name": path.stem,
+            "preset": self.preset_var.get(),
+            "bitrate": self.bitrate_var.get(),
+            "fps": self.fps_var.get(),
+            "yp3_detail": self.yp3_detail_var.get(),
+            "trim_mode": TRIM_MODES[0],
+            "trim_start": None,
+            "trim_end": None,
+        }
+        self.local_jobs[key] = config
+
+        card = ctk.CTkFrame(self.local_scroll, fg_color=BG_CARD, corner_radius=10, border_width=1, border_color=BORDER_SUBTLE)
+        card.pack(fill="x", padx=6, pady=4)
+
+        left = ctk.CTkFrame(card, fg_color="transparent")
+        left.pack(side="left", fill="x", expand=True, padx=12, pady=10)
+
+        title_lbl = ctk.CTkLabel(left, text=f"{path.name}  →  {self._local_output_name(path, config)}", font=ctk.CTkFont(size=13, weight="bold"), text_color=TEXT_PRIMARY, anchor="w")
+        title_lbl.pack(anchor="w")
+        meta_lbl = ctk.CTkLabel(left, text=f"{config['preset']}  ·  {self._local_clip_label(config)}", font=ctk.CTkFont(size=11), text_color=TEXT_MUTED, anchor="w")
+        meta_lbl.pack(anchor="w", pady=(2, 0))
+
+        right = ctk.CTkFrame(card, fg_color="transparent")
+        right.pack(side="right", padx=12)
+
+        status_lbl = ctk.CTkLabel(right, text="Pending", fg_color=BG_ELEVATED, text_color=TEXT_MUTED, corner_radius=999, padx=10, pady=3, font=ctk.CTkFont(size=11, weight="bold"))
+        status_lbl.pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(right, text="Options", width=72, height=28, fg_color=BG_ELEVATED, hover_color=ACCENT_BLUE, command=lambda k=key: self.edit_local_options(k)).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(right, text="Preview", width=72, height=28, fg_color=BG_ELEVATED, hover_color=ACCENT_BLUE, command=lambda p=path: self._preview_path(str(p))).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(right, text="✕", width=30, height=28, fg_color="transparent", hover_color="#3B181E", text_color=TEXT_MUTED, command=lambda k=key: self._remove_local_row(k)).pack(side="left")
+
+        self.local_row_widgets[key] = {"card": card, "title": title_lbl, "meta": meta_lbl, "status": status_lbl}
+
+    def _remove_local_row(self, key: str):
+        if key in self.local_active_paths:
+            return
+        if key in self.local_row_widgets:
+            self.local_row_widgets[key]["card"].destroy()
+            del self.local_row_widgets[key]
+        self.local_jobs.pop(key, None)
+        if not self.local_jobs and not self.local_empty_box.winfo_ismapped():
+            self.local_empty_box.pack(expand=True, pady=120)
+
+    def clear_local(self):
+        if self.local_active_paths:
+            messagebox.showinfo("Conversion Running", "Wait for active conversions to finish before clearing.")
+            return
+        for key in list(self.local_row_widgets.keys()):
+            self.local_row_widgets[key]["card"].destroy()
+        self.local_row_widgets.clear()
+        self.local_jobs.clear()
+        self.local_files.clear()
+        if not self.local_empty_box.winfo_ismapped():
+            self.local_empty_box.pack(expand=True, pady=120)
 
     @staticmethod
     def _format_local_time(seconds: float | None) -> str:
@@ -549,32 +763,23 @@ class PocketMediaStudioApp:
         base = sanitize_filename(config.get("output_name", "").strip(), path.stem)
         return f"{base}{clip}{suffix}.{ext}"
 
-    def _refresh_local_row(self, path: Path):
-        key = str(path)
-        if not self.local_tree.exists(key):
+    def edit_local_options(self, key: str):
+        if key in self.local_active_paths or key not in self.local_jobs:
             return
-        config = self.local_jobs[key]
-        self.local_tree.item(key, values=(path.name, self._local_clip_label(config), config["preset"], self._local_output_name(path, config), self.local_tree.set(key, "status"), "Edit…"))
-
-    def edit_selected_local_options(self):
-        selection = self.local_tree.selection()
-        if not selection:
-            messagebox.showinfo("Select a Video", "Select one video row first.")
-            return
-        key = selection[0]
-        if key in self.local_active_paths:
-            messagebox.showinfo("Conversion Running", "Wait for this video to finish before changing its options.")
-            return
-        path = Path(key)
         current = dict(self.local_jobs[key])
-        dlg = tk.Toplevel(self.root)
+        path = Path(current["source"])
+
+        dlg = ctk.CTkToplevel(self.root)
         dlg.title("Video Options")
-        dlg.geometry("520x550")
+        dlg.geometry("500x540")
+        dlg.configure(fg_color=BG_WINDOW)
         dlg.transient(self.root)
         dlg.grab_set()
-        frame = ttk.Frame(dlg, padding=18)
-        frame.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(frame, text=path.name, font=("Segoe UI", 12, "bold"), wraplength=470).pack(anchor=tk.W, pady=(0, 14))
+
+        frame = ctk.CTkFrame(dlg, fg_color="transparent")
+        frame.pack(fill="both", expand=True, padx=20, pady=18)
+
+        ctk.CTkLabel(frame, text=path.name, font=ctk.CTkFont(size=15, weight="bold"), text_color=TEXT_PRIMARY, wraplength=440).pack(anchor="w", pady=(0, 12))
 
         name_var = tk.StringVar(value=current["output_name"])
         format_var = tk.StringVar(value=current["preset"])
@@ -589,273 +794,216 @@ class PocketMediaStudioApp:
         end_min_var = tk.StringVar(value=str(int(end_value if end_value is not None else 30) // 60))
         end_sec_var = tk.StringVar(value=str(int(end_value if end_value is not None else 30) % 60))
 
-        name_box = ttk.LabelFrame(frame, text="Output name", padding=9)
-        name_box.pack(fill=tk.X, pady=(0, 10))
-        ttk.Entry(name_box, textvariable=name_var).pack(fill=tk.X)
-        ttk.Label(name_box, text="The selected format adds the file extension automatically.", foreground="#65738A").pack(anchor=tk.W, pady=(5, 0))
+        ctk.CTkLabel(frame, text="Output Name (without extension)", font=ctk.CTkFont(size=12, weight="bold"), text_color=TEXT_MUTED).pack(anchor="w")
+        ctk.CTkEntry(frame, textvariable=name_var, fg_color=BG_CARD, border_color=BORDER_SUBTLE).pack(fill="x", pady=(4, 12))
 
-        format_box = ttk.LabelFrame(frame, text="Format and quality", padding=9)
-        format_box.pack(fill=tk.X, pady=(0, 10))
-        ttk.Label(format_box, text="Format").grid(row=0, column=0, sticky=tk.W, padx=(0, 8), pady=4)
-        ttk.Combobox(format_box, textvariable=format_var, values=PRESETS, state="readonly", width=28).grid(row=0, column=1, sticky=tk.EW, pady=4)
-        ttk.Label(format_box, text="YP3 detail").grid(row=1, column=0, sticky=tk.W, padx=(0, 8), pady=4)
-        detail_combo = ttk.Combobox(format_box, textvariable=detail_var, values=("Standard", "Enhanced Detail"), state="readonly", width=18)
-        detail_combo.grid(row=1, column=1, sticky=tk.W, pady=4)
-        ttk.Label(format_box, text="Frame rate").grid(row=2, column=0, sticky=tk.W, padx=(0, 8), pady=4)
-        ttk.Combobox(format_box, textvariable=fps_var, values=FPS_OPTIONS, state="readonly", width=18).grid(row=2, column=1, sticky=tk.W, pady=4)
-        ttk.Label(format_box, text="Audio bitrate").grid(row=3, column=0, sticky=tk.W, padx=(0, 8), pady=4)
-        ttk.Combobox(format_box, textvariable=bitrate_var, values=BITRATES, state="readonly", width=18).grid(row=3, column=1, sticky=tk.W, pady=4)
-        format_box.columnconfigure(1, weight=1)
+        grid = ctk.CTkFrame(frame, fg_color=BG_CARD, corner_radius=10)
+        grid.pack(fill="x", pady=(0, 12))
 
-        trim_box = ttk.LabelFrame(frame, text="Clip range · minutes and seconds", padding=9)
-        trim_box.pack(fill=tk.X, pady=(0, 10))
-        ttk.Combobox(trim_box, textvariable=mode_var, values=TRIM_MODES, state="readonly", width=25).pack(anchor=tk.W, pady=(0, 8))
-        time_row = ttk.Frame(trim_box)
-        time_row.pack(anchor=tk.W)
-        ttk.Label(time_row, text="From").grid(row=0, column=0, padx=(0, 5))
-        start_min_entry = ttk.Entry(time_row, textvariable=start_min_var, width=5)
-        start_min_entry.grid(row=0, column=1)
-        ttk.Label(time_row, text="min :").grid(row=0, column=2, padx=3)
-        start_sec_entry = ttk.Entry(time_row, textvariable=start_sec_var, width=5)
-        start_sec_entry.grid(row=0, column=3)
-        ttk.Label(time_row, text="sec").grid(row=0, column=4, padx=(3, 14))
-        ttk.Label(time_row, text="To").grid(row=0, column=5, padx=(0, 5))
-        end_min_entry = ttk.Entry(time_row, textvariable=end_min_var, width=5)
-        end_min_entry.grid(row=0, column=6)
-        ttk.Label(time_row, text="min :").grid(row=0, column=7, padx=3)
-        end_sec_entry = ttk.Entry(time_row, textvariable=end_sec_var, width=5)
-        end_sec_entry.grid(row=0, column=8)
-        ttk.Label(time_row, text="sec").grid(row=0, column=9, padx=(3, 0))
+        for r, (lbl, var, vals) in enumerate([
+            ("Format", format_var, PRESETS),
+            ("YP3 Detail", detail_var, ["Standard", "Enhanced Detail"]),
+            ("Frame Rate", fps_var, FPS_OPTIONS),
+            ("Audio Bitrate", bitrate_var, BITRATES),
+        ]):
+            ctk.CTkLabel(grid, text=lbl, text_color=TEXT_MUTED).grid(row=r, column=0, sticky="w", padx=12, pady=6)
+            ctk.CTkOptionMenu(grid, values=vals, variable=var, fg_color=BG_ELEVATED, button_color=ACCENT_BLUE, width=220).grid(row=r, column=1, sticky="ew", padx=12, pady=6)
+        grid.columnconfigure(1, weight=1)
 
-        preview_var = tk.StringVar()
-        ttk.Label(frame, textvariable=preview_var, foreground="#3157D5", font=("Segoe UI", 9, "bold"), wraplength=470).pack(anchor=tk.W, pady=(0, 10))
+        trim_box = ctk.CTkFrame(frame, fg_color=BG_CARD, corner_radius=10)
+        trim_box.pack(fill="x", pady=(0, 12))
+        ctk.CTkLabel(trim_box, text="Clip Range", font=ctk.CTkFont(size=12, weight="bold"), text_color=TEXT_MUTED).pack(anchor="w", padx=12, pady=(8, 4))
+        ctk.CTkOptionMenu(trim_box, values=TRIM_MODES, variable=mode_var, fg_color=BG_ELEVATED, button_color=ACCENT_BLUE, width=220).pack(anchor="w", padx=12, pady=(0, 8))
 
-        def update_controls(*_args):
-            mode = mode_var.get()
-            start_state = "normal" if mode in (TRIM_MODES[1], TRIM_MODES[2]) else "disabled"
-            end_state = "normal" if mode in (TRIM_MODES[1], TRIM_MODES[3]) else "disabled"
-            for widget in (start_min_entry, start_sec_entry): widget.configure(state=start_state)
-            for widget in (end_min_entry, end_sec_entry): widget.configure(state=end_state)
-            detail_combo.configure(state="readonly" if format_var.get() == PRESETS[0] else "disabled")
-            preview_var.set("Output: " + self._local_output_name(path, {"output_name": name_var.get(), "preset": format_var.get(), "trim_mode": mode}))
-
-        for variable in (mode_var, format_var, name_var):
-            variable.trace_add("write", update_controls)
-        update_controls()
+        trow = ctk.CTkFrame(trim_box, fg_color="transparent")
+        trow.pack(anchor="w", padx=12, pady=(0, 10))
+        ctk.CTkLabel(trow, text="From:").pack(side="left", padx=(0, 4))
+        ctk.CTkEntry(trow, textvariable=start_min_var, width=46).pack(side="left")
+        ctk.CTkLabel(trow, text="m :").pack(side="left", padx=2)
+        ctk.CTkEntry(trow, textvariable=start_sec_var, width=46).pack(side="left")
+        ctk.CTkLabel(trow, text="s   To:").pack(side="left", padx=(4, 4))
+        ctk.CTkEntry(trow, textvariable=end_min_var, width=46).pack(side="left")
+        ctk.CTkLabel(trow, text="m :").pack(side="left", padx=2)
+        ctk.CTkEntry(trow, textvariable=end_sec_var, width=46).pack(side="left")
+        ctk.CTkLabel(trow, text="s").pack(side="left", padx=(2, 0))
 
         def save_options():
-            def read_time(minute_raw: str, second_raw: str, label: str) -> float:
+            def read_time(m_raw: str, s_raw: str, label: str) -> float:
                 try:
-                    minute, second = int(minute_raw), int(second_raw)
+                    m_val, s_val = int(m_raw), int(s_raw)
                 except ValueError as exc:
                     raise ValueError(f"Enter {label} as minutes and seconds.") from exc
-                if minute < 0 or not 0 <= second < 60:
-                    raise ValueError("Minutes must be zero or greater and seconds must be between 0 and 59.")
-                return minute * 60 + second
+                if m_val < 0 or not 0 <= s_val < 60:
+                    raise ValueError("Minutes must be >= 0 and seconds between 0 and 59.")
+                return float(m_val * 60 + s_val)
+
             mode = mode_var.get()
             try:
                 if mode == TRIM_MODES[0]:
-                    trim_start, trim_end = None, None
+                    ts, te = None, None
                 elif mode == TRIM_MODES[1]:
-                    trim_start = read_time(start_min_var.get(), start_sec_var.get(), "start")
-                    trim_end = read_time(end_min_var.get(), end_sec_var.get(), "end")
-                    if trim_end <= trim_start:
-                        raise ValueError("End time must be greater than start time.")
+                    ts = read_time(start_min_var.get(), start_sec_var.get(), "start")
+                    te = read_time(end_min_var.get(), end_sec_var.get(), "end")
+                    if te <= ts:
+                        raise ValueError("End time must be after start time.")
                 elif mode == TRIM_MODES[2]:
-                    trim_start = read_time(start_min_var.get(), start_sec_var.get(), "start")
-                    trim_end = None
+                    ts, te = read_time(start_min_var.get(), start_sec_var.get(), "start"), None
                 else:
-                    trim_start = 0.0
-                    trim_end = read_time(end_min_var.get(), end_sec_var.get(), "end")
-                    if trim_end <= 0:
-                        raise ValueError("End time must be greater than zero.")
+                    ts, te = 0.0, read_time(end_min_var.get(), end_sec_var.get(), "end")
+                    if te <= 0:
+                        raise ValueError("End time must be > 0.")
             except ValueError as exc:
                 messagebox.showerror("Check Clip Range", str(exc), parent=dlg)
                 return
-            safe_name = sanitize_filename(name_var.get().strip(), path.stem)
-            self.local_jobs[key] = {
-                "output_name": safe_name, "preset": format_var.get(), "bitrate": bitrate_var.get(),
-                "fps": fps_var.get(), "yp3_detail": detail_var.get(), "trim_mode": mode,
-                "trim_start": trim_start, "trim_end": trim_end,
-            }
-            self._refresh_local_row(path)
+
+            self.local_jobs[key].update({
+                "output_name": sanitize_filename(name_var.get().strip(), path.stem),
+                "preset": format_var.get(),
+                "bitrate": bitrate_var.get(),
+                "fps": fps_var.get(),
+                "yp3_detail": detail_var.get(),
+                "trim_mode": mode,
+                "trim_start": ts,
+                "trim_end": te,
+            })
+            cfg = self.local_jobs[key]
+            w = self.local_row_widgets[key]
+            w["title"].configure(text=f"{path.name}  →  {self._local_output_name(path, cfg)}")
+            w["meta"].configure(text=f"{cfg['preset']}  ·  {self._local_clip_label(cfg)}")
             dlg.destroy()
 
-        buttons = ttk.Frame(frame)
-        buttons.pack(fill=tk.X, side=tk.BOTTOM, pady=(8, 0))
-        ttk.Button(buttons, text="Cancel", command=dlg.destroy).pack(side=tk.RIGHT)
-        ttk.Button(buttons, text="Save Options", style="Accent.TButton", command=save_options).pack(side=tk.RIGHT, padx=(0, 8))
+        btns = ctk.CTkFrame(frame, fg_color="transparent")
+        btns.pack(fill="x", side="bottom", pady=(8, 0))
+        ctk.CTkButton(btns, text="Cancel", command=dlg.destroy, fg_color=BG_CARD, hover_color=BG_ELEVATED, width=90).pack(side="right")
+        ctk.CTkButton(btns, text="Save Options", command=save_options, fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, width=120).pack(side="right", padx=(0, 8))
 
-    def _build_online_tab(self, parent: ttk.Frame, platform: str, query_var: tk.StringVar, filter_var: tk.StringVar) -> dict:
-        top = ttk.Frame(parent, padding=8)
-        top.pack(fill=tk.X)
-
-        if platform == "youtube":
-            ttk.Label(top, text="Filter:").pack(side=tk.LEFT, padx=(0, 4))
-            ttk.Combobox(top, textvariable=filter_var, values=FILTER_OPTIONS, state="readonly", width=10).pack(side=tk.LEFT, padx=(0, 8))
-        else:
-            ttk.Label(top, text="Playlist link:").pack(side=tk.LEFT, padx=(0, 6))
-
-        entry = ttk.Entry(top, textvariable=query_var)
-        entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
-        entry.bind("<Return>", lambda _e: self.perform_search(platform))
-        ttk.Button(top, text="Search / Load" if platform == "youtube" else "Load Playlist", command=lambda: self.perform_search(platform)).pack(side=tk.LEFT, padx=(0, 8))
-
-        zip_btn = ttk.Button(top, text="Download Playlist ZIP", style="Accent.TButton", command=lambda: self.download_playlist_zip(platform), state=tk.DISABLED)
-        zip_btn.pack(side=tk.LEFT)
-
-        cols = ("order", "title", "artist", "duration") if platform == "spotify" else ("title", "artist", "duration")
-        tree = ttk.Treeview(parent, columns=cols, show="tree headings")
-        tree.tag_configure("new-row", background="#E4ECFF")
-        tree.heading("#0", text="Cover" if platform == "spotify" else "Thumb")
-        if platform == "spotify":
-            tree.heading("order", text="#")
-            tree.column("order", width=46, stretch=False, anchor=tk.CENTER)
-        tree.heading("title", text="Title")
-        tree.heading("artist", text="Channel / Artist")
-        tree.heading("duration", text="Duration")
-        tree.column("#0", width=96, stretch=False)
-        tree.column("title", width=340)
-        tree.column("artist", width=150)
-        tree.column("duration", width=70)
-
-        if platform == "spotify":
-            ttk.Label(parent, text="Paste a public Spotify playlist link. Track numbers follow the playlist order.").pack(anchor=tk.W, padx=12, pady=(0, 4))
-        tree.pack(fill=tk.BOTH, expand=True, padx=8)
-
-        action_bar = ttk.Frame(parent, padding=8)
-        action_bar.pack(fill=tk.X)
-        ttk.Button(action_bar, text="Preview Selected", command=lambda: self.preview_selected_online(platform)).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(action_bar, text="Download Selected...", command=lambda: self.prompt_download_selected(platform)).pack(side=tk.LEFT, padx=(0, 8))
-        if platform == "youtube":
-            ttk.Button(action_bar, text="Open Selected Playlist", command=lambda: self.open_selected_playlist(platform)).pack(side=tk.LEFT, padx=(0, 8))
-            load_more_btn = ttk.Button(action_bar, text="Load More (+100)", command=lambda: self.load_more(platform), state=tk.DISABLED)
-            load_more_btn.pack(side=tk.RIGHT)
-        else:
-            load_more_btn = ttk.Button(action_bar, text="Load More (+100)", state=tk.DISABLED)
-        count_lbl = ttk.Label(action_bar, text="0 results")
-        count_lbl.pack(side=tk.RIGHT, padx=(0, 10))
-
-        return {"tree": tree, "zip_btn": zip_btn, "load_more_btn": load_more_btn, "count_lbl": count_lbl}
-
-    def _flash_tree_row(self, tree: ttk.Treeview, iid: str):
-        """Briefly highlight new queue and search rows as they arrive."""
-        tree.item(iid, tags=("new-row",))
-        self.root.after(650, lambda: tree.item(iid, tags=()) if tree.exists(iid) else None)
-
-    def clear_done_queue(self):
-        for iid in list(self.queue_tree.get_children()):
-            if self.queue_tree.set(iid, "state") == "Done":
-                self.queue_tree.delete(iid)
-
-    def choose_output_dir(self):
-        chosen = filedialog.askdirectory(title="Select Output Folder")
-        if chosen:
-            self.output_dir_var.set(chosen)
-
-    def add_local_videos(self):
-        paths = filedialog.askopenfilenames(
-            title="Select Videos",
-            filetypes=[("Video Files", "*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.flv *.wmv *.ts *.3gp *.mpg *.mpeg"), ("All Files", "*.*")],
-        )
-        for p in paths:
-            self._append_local_file(Path(p))
-
-    def add_local_folder(self):
-        folder = filedialog.askdirectory(title="Select Folder of Videos")
-        if not folder:
-            return
-        for root_dir, _, files in os.walk(folder):
-            for name in sorted(files):
-                p = Path(root_dir) / name
-                if p.suffix.lower() in VIDEO_EXTENSIONS:
-                    self._append_local_file(p)
-
-    def _append_local_file(self, path: Path):
-        self.local_files.append(path)
-        key = f"{path}::{uuid.uuid4()}"
-        config = {
-            "source": path,
-            "output_name": path.stem,
-            "preset": self.preset_var.get(),
-            "bitrate": self.bitrate_var.get(),
-            "fps": self.fps_var.get(),
-            "yp3_detail": self.yp3_detail_var.get(),
-            "trim_mode": TRIM_MODES[0],
-            "trim_start": None,
-            "trim_end": None,
-        }
-        self.local_jobs[key] = config
-        self.local_tree.insert("", tk.END, iid=key, values=(path.name, "Full video", config["preset"], self._local_output_name(path, config), "Pending", "Edit…"))
-        self._flash_tree_row(self.local_tree, key)
-
-    def clear_local(self):
-        if self.local_active_paths:
-            messagebox.showinfo("Conversion Running", "Wait for the active videos to finish before clearing the list.")
-            return
-        self.local_files.clear()
-        self.local_jobs.clear()
-        for item in self.local_tree.get_children():
-            self.local_tree.delete(item)
-
-    def preview_selected_local(self):
-        sel = self.local_tree.selection()
-        if not sel:
-            return
-        path = str(self.local_jobs[sel[0]]["source"])
+    def _preview_path(self, path_or_url: str):
         if self.ffplay_bin:
-            subprocess.Popen([self.ffplay_bin, "-autoexit", path], creationflags=subprocess_flags())
-        elif os.name == "nt":
-            os.startfile(path)
+            subprocess.Popen(
+                [self.ffplay_bin, "-window_title", "PocketMedia Preview", "-autoexit", path_or_url],
+                env=subprocess_env(self.ffmpeg_bin),
+                creationflags=subprocess_flags(),
+            )
+        elif os.name == "nt" and Path(path_or_url).exists():
+            os.startfile(path_or_url)
+        else:
+            messagebox.showinfo("Preview", "ffplay was not found to stream this preview.")
 
     def convert_local_all(self):
         if not self.ffmpeg_bin:
-            messagebox.showerror("FFmpeg Missing", "ffmpeg.exe was not found in PATH.")
+            messagebox.showerror("FFmpeg Missing", "FFmpeg was not found.")
             return
         out_dir = Path(self.output_dir_var.get())
         out_dir.mkdir(parents=True, exist_ok=True)
-        pending = [key for key in self.local_tree.get_children() if key not in self.local_active_paths and self.local_tree.set(key, "status") != "Converting..."]
+        pending = [k for k in list(self.local_jobs.keys()) if k not in self.local_active_paths]
         if not pending:
             return
-        self.convert_local_button.configure(state=tk.DISABLED)
+        self.convert_local_btn.configure(state="disabled")
 
         for key in pending:
             config = dict(self.local_jobs[key])
             path = Path(config["source"])
             out_path = out_dir / self._local_output_name(path, config)
             self.local_active_paths.add(key)
-            self.local_tree.set(key, "status", "Converting...")
+            if key in self.local_row_widgets:
+                self.local_row_widgets[key]["status"].configure(text="Converting…", text_color=ACCENT_BLUE)
 
-            def worker(src=path, dst=out_path, options=config, row=key):
+            def worker(src=path, dst=out_path, opt=config, row_key=key):
                 args = build_ffmpeg_args(
-                    self.ffmpeg_bin, str(src), str(dst), options["preset"], options["bitrate"],
-                    options["fps"], options.get("trim_start"), options.get("trim_end"), options["yp3_detail"]
+                    self.ffmpeg_bin, str(src), str(dst), opt["preset"], opt["bitrate"],
+                    opt["fps"], opt.get("trim_start"), opt.get("trim_end"), opt["yp3_detail"]
                 )
                 try:
                     proc = subprocess.run(args, capture_output=True, creationflags=subprocess_flags())
-                    result = "Done" if proc.returncode == 0 else "Failed"
+                    ok = proc.returncode == 0
                 except Exception:
-                    result = "Failed"
+                    ok = False
+
                 def finish():
-                    if self.local_tree.exists(row):
-                        self.local_tree.set(row, "status", result)
-                    self.local_active_paths.discard(row)
+                    if row_key in self.local_row_widgets:
+                        self.local_row_widgets[row_key]["status"].configure(
+                            text="Done" if ok else "Failed",
+                            text_color=ACCENT_GREEN if ok else ACCENT_RED,
+                        )
+                    self.local_active_paths.discard(row_key)
                     if not self.local_active_paths:
-                        self.convert_local_button.configure(state=tk.NORMAL)
+                        self.convert_local_btn.configure(state="normal")
+
                 self.root.after(0, finish)
 
             self.local_executor.submit(worker)
+
+    # MARK: - YouTube & Spotify Pages
+
+    def _build_online_page(self, parent: ctk.CTkFrame, platform: str) -> dict:
+        top = ctk.CTkFrame(parent, fg_color=BG_CARD, corner_radius=12, border_width=1, border_color=BORDER_SUBTLE)
+        top.pack(fill="x", pady=(0, 10))
+
+        row = ctk.CTkFrame(top, fg_color="transparent")
+        row.pack(fill="x", padx=12, pady=10)
+
+        q_var = self.yt_query_var if platform == "youtube" else self.sp_query_var
+        if platform == "youtube":
+            ctk.CTkOptionMenu(row, values=FILTER_OPTIONS, variable=self.yt_filter_var, width=105, fg_color=BG_ELEVATED, button_color=ACCENT_BLUE).pack(side="left", padx=(0, 8))
+            placeholder = "Search YouTube videos, artists, playlists, or paste a playlist URL…"
+            btn_text = "Search"
+        else:
+            placeholder = "Paste a public Spotify playlist link (https://open.spotify.com/playlist/…)…"
+            btn_text = "Load Playlist"
+
+        entry = ctk.CTkEntry(row, textvariable=q_var, placeholder_text=placeholder, fg_color=BG_WINDOW, border_color=BORDER_SUBTLE)
+        entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        entry.bind("<Return>", lambda _e: self.perform_search(platform))
+
+        ctk.CTkButton(row, text=btn_text, command=lambda: self.perform_search(platform), fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, width=116).pack(side="left", padx=(0, 8))
+
+        zip_btn = ctk.CTkButton(row, text="Download All as ZIP", command=lambda: self.download_playlist_zip(platform), fg_color=ACCENT_GREEN, hover_color="#16A34A", text_color="#06210E", font=ctk.CTkFont(size=12, weight="bold"), state="disabled", width=155)
+        zip_btn.pack(side="left")
+
+        scroll = ctk.CTkScrollableFrame(parent, fg_color=BG_WINDOW, corner_radius=12, border_width=1, border_color=BORDER_SUBTLE)
+        scroll.pack(fill="both", expand=True)
+
+        empty_msg = (
+            "Search YouTube above (100+ results with Load More), preview at full quality, or paste a YouTube playlist URL."
+            if platform == "youtube"
+            else "1. Open Spotify → Share → Copy link to playlist.\n2. Paste the link above and click Load Playlist.\n3. Click 'Download All as ZIP' to save tracks in order."
+        )
+        empty_lbl = ctk.CTkLabel(scroll, text=empty_msg, font=ctk.CTkFont(size=13), text_color=TEXT_MUTED, justify="center")
+        empty_lbl.pack(pady=110)
+
+        bottom = ctk.CTkFrame(parent, fg_color="transparent")
+        bottom.pack(fill="x", pady=(8, 0))
+        count_lbl = ctk.CTkLabel(bottom, text="0 results", font=ctk.CTkFont(size=12), text_color=TEXT_MUTED)
+        count_lbl.pack(side="left")
+        load_more_btn = ctk.CTkButton(
+            bottom,
+            text="Load More (+100)",
+            command=lambda: self.load_more(platform),
+            fg_color=BG_CARD,
+            hover_color=BG_ELEVATED,
+            border_width=1,
+            border_color=BORDER_SUBTLE,
+            state="disabled",
+            width=140,
+        )
+        if platform == "youtube":
+            load_more_btn.pack(side="right")
+
+        return {"scroll": scroll, "empty": empty_lbl, "zip_btn": zip_btn, "load_more": load_more_btn, "count_lbl": count_lbl}
 
     def perform_search(self, platform: str):
         query = (self.yt_query_var if platform == "youtube" else self.sp_query_var).get().strip()
         if not query:
             return
-        flt = (self.yt_filter_var if platform == "youtube" else self.sp_filter_var).get()
-        widgets = self.yt_widgets if platform == "youtube" else self.sp_widgets
-        tree = widgets["tree"]
+        flt = self.yt_filter_var.get() if platform == "youtube" else "All"
+        w = self.yt_widgets if platform == "youtube" else self.sp_widgets
 
-        for item in tree.get_children():
-            tree.delete(item)
+        for child in list(w["scroll"].winfo_children()):
+            if child != w["empty"]:
+                child.destroy()
+        if w["empty"].winfo_ismapped():
+            w["empty"].pack_forget()
+
         if platform == "youtube":
             self.yt_results.clear()
             self.yt_playlist_title = None
@@ -863,11 +1011,10 @@ class PocketMediaStudioApp:
         else:
             self.sp_results.clear()
             self.sp_playlist_title = None
-            self.sp_end = 100
 
-        widgets["zip_btn"].config(state=tk.DISABLED)
-        widgets["load_more_btn"].config(state=tk.DISABLED)
-        widgets["count_lbl"].config(text="Searching...")
+        w["zip_btn"].configure(state="disabled")
+        w["load_more"].configure(state="disabled")
+        w["count_lbl"].configure(text="Searching…")
 
         def task():
             try:
@@ -878,27 +1025,21 @@ class PocketMediaStudioApp:
                     pl_title, items = self._ytdlp_dump(query)
                 else:
                     _, items = self._ytdlp_search_page(query, flt, 1, 100)
-
                 self.root.after(0, lambda: self._populate_results(platform, pl_title, items, append=False))
             except Exception as exc:
-                def show_error(error=str(exc)):
-                    widgets["count_lbl"].config(text="Search failed")
-                    messagebox.showerror("Search Error", error)
-                self.root.after(0, show_error)
+                err = str(exc)
+                self.root.after(0, lambda: (w["count_lbl"].configure(text="Search failed"), messagebox.showerror("Search Error", err)))
 
         threading.Thread(target=task, daemon=True).start()
 
     def load_more(self, platform: str):
-        query = (self.yt_query_var if platform == "youtube" else self.sp_query_var).get().strip()
-        if not query:
+        query = self.yt_query_var.get().strip()
+        if not query or platform != "youtube":
             return
-        flt = (self.yt_filter_var if platform == "youtube" else self.sp_filter_var).get()
-        start = (self.yt_end if platform == "youtube" else self.sp_end) + 1
+        flt = self.yt_filter_var.get()
+        start = self.yt_end + 1
         end = start + 99
-        if platform == "youtube":
-            self.yt_end = end
-        else:
-            self.sp_end = end
+        self.yt_end = end
 
         def task():
             try:
@@ -910,8 +1051,7 @@ class PocketMediaStudioApp:
         threading.Thread(target=task, daemon=True).start()
 
     def _populate_results(self, platform: str, playlist_title: str | None, items: list[dict], append: bool):
-        widgets = self.yt_widgets if platform == "youtube" else self.sp_widgets
-        tree = widgets["tree"]
+        w = self.yt_widgets if platform == "youtube" else self.sp_widgets
         store = self.yt_results if platform == "youtube" else self.sp_results
 
         if not append:
@@ -927,32 +1067,56 @@ class PocketMediaStudioApp:
                 continue
             idx = len(store)
             store.append(item)
-            iid = f"{platform}_{idx}"
+
+            card = ctk.CTkFrame(w["scroll"], fg_color=BG_CARD, corner_radius=10, border_width=1, border_color=BORDER_SUBTLE)
+            card.pack(fill="x", padx=6, pady=4)
+
+            thumb_lbl = ctk.CTkLabel(card, text="▶", width=112, height=63, fg_color=BG_ELEVATED, corner_radius=8)
+            thumb_lbl.pack(side="left", padx=10, pady=8)
+
+            info = ctk.CTkFrame(card, fg_color="transparent")
+            info.pack(side="left", fill="both", expand=True, padx=(4, 8), pady=8)
+
+            prefix = f"{idx + 1:02d}. " if platform == "spotify" else ""
+            ctk.CTkLabel(info, text=f"{prefix}{item['title']}", font=ctk.CTkFont(size=13, weight="bold"), text_color=TEXT_PRIMARY, anchor="w", wraplength=420, justify="left").pack(anchor="w")
             dur = "PLAYLIST" if item.get("is_playlist") else item.get("duration_str", "--:--")
-            values = (f"{idx + 1:02d}", item["title"], item["channel"], dur) if platform == "spotify" else (item["title"], item["channel"], dur)
-            tree.insert("", tk.END, iid=iid, text="", values=values)
-            self._flash_tree_row(tree, iid)
+            ctk.CTkLabel(info, text=f"{item['channel']}  ·  {dur}", font=ctk.CTkFont(size=11), text_color=TEXT_MUTED, anchor="w").pack(anchor="w", pady=(3, 0))
+
+            btns = ctk.CTkFrame(card, fg_color="transparent")
+            btns.pack(side="right", padx=10)
+            if item.get("is_playlist"):
+                ctk.CTkButton(btns, text="Open Playlist", width=115, fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, command=lambda it=item: self._open_playlist_item(platform, it)).pack(side="left")
+            else:
+                ctk.CTkButton(btns, text="Preview", width=78, fg_color=BG_ELEVATED, hover_color=ACCENT_BLUE, command=lambda it=item: self._preview_online_item(it)).pack(side="left", padx=(0, 6))
+                ctk.CTkButton(btns, text="Download", width=92, fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, command=lambda it=item: self._prompt_download_item(it)).pack(side="left")
+
             if HAS_PIL and item.get("thumb"):
-                threading.Thread(target=self._load_thumb, args=(tree, iid, item["thumb"]), daemon=True).start()
+                threading.Thread(target=self._load_thumb, args=(thumb_lbl, f"{platform}_{idx}", item["thumb"]), daemon=True).start()
 
-        if (self.yt_playlist_title if platform == "youtube" else self.sp_playlist_title) and store:
-            widgets["zip_btn"].config(state=tk.NORMAL)
-        widgets["load_more_btn"].config(state=tk.NORMAL if store and not playlist_title else tk.DISABLED)
-        widgets["count_lbl"].config(text=f"{len(store)} results")
+        pl_active = self.yt_playlist_title if platform == "youtube" else self.sp_playlist_title
+        if pl_active and store:
+            w["zip_btn"].configure(state="normal")
+        if platform == "youtube":
+            w["load_more"].configure(state="normal" if (store and not playlist_title) else "disabled")
+        w["count_lbl"].configure(text=f"{len(store)} results")
 
-    def _load_thumb(self, tree: ttk.Treeview, iid: str, url: str):
+    def _load_thumb(self, label: ctk.CTkLabel, key: str, url: str):
         try:
             data = urllib.request.urlopen(url, timeout=8).read()
-            img = Image.open(io.BytesIO(data)).resize((80, 45))
-            photo = ImageTk.PhotoImage(img)
-            self.root.after(0, lambda: self._attach_thumb(tree, iid, photo))
+            img = Image.open(io.BytesIO(data)).convert("RGB")
+            ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(112, 63))
+            self.root.after(0, lambda: self._attach_thumb(label, key, ctk_img))
         except Exception:
             pass
 
-    def _attach_thumb(self, tree: ttk.Treeview, iid: str, photo):
-        if tree.exists(iid):
-            self.thumb_cache[iid] = photo
-            tree.item(iid, image=photo)
+    def _attach_thumb(self, label: ctk.CTkLabel, key: str, ctk_img: ctk.CTkImage):
+        if label.winfo_exists():
+            self.thumb_cache[key] = ctk_img
+            label.configure(image=ctk_img, text="")
+
+    def _open_playlist_item(self, platform: str, item: dict):
+        (self.yt_query_var if platform == "youtube" else self.sp_query_var).set(item["url"])
+        self.perform_search(platform)
 
     def _ytdlp_search_page(self, query: str, flt: str, start: int, end: int) -> tuple[str | None, list[dict]]:
         search_text = f"{query} songs" if flt == "Artist" else query
@@ -966,14 +1130,21 @@ class PocketMediaStudioApp:
         return self._ytdlp_dump(url, start=start, end=end)
 
     def _ytdlp_dump(self, target: str, start: int | None = None, end: int | None = None) -> tuple[str | None, list[dict]]:
-        if not self.ytdlp_bin:
-            raise RuntimeError("yt-dlp was not found.")
-        cmd = [self.ytdlp_bin, target, "--proxy", "", "--dump-json", "--flat-playlist", "--no-warnings", "--ignore-errors"]
+        if not self._ytdlp_ready():
+            raise RuntimeError("yt-dlp is missing.")
+        args = [target, "--proxy", "", "--dump-json", "--flat-playlist", "--no-warnings", "--ignore-errors"]
         if start is not None:
-            cmd += ["--playlist-start", str(start)]
+            args += ["--playlist-start", str(start)]
         if end is not None:
-            cmd += ["--playlist-end", str(end)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, creationflags=subprocess_flags())
+            args += ["--playlist-end", str(end)]
+
+        proc = subprocess.run(
+            self._ytdlp_cmd(args),
+            capture_output=True,
+            text=True,
+            env=subprocess_env(self.ffmpeg_bin),
+            creationflags=subprocess_flags(),
+        )
 
         items = []
         playlist_title = None
@@ -1015,19 +1186,16 @@ class PocketMediaStudioApp:
             parsed = urllib.parse.urlparse(value)
             match = re.fullmatch(r"/playlist/([A-Za-z0-9]+)(?:/)?", parsed.path)
             if parsed.hostname != "open.spotify.com" or not match:
-                raise RuntimeError("Paste a Spotify playlist link (open.spotify.com/playlist/…).")
+                raise RuntimeError("Paste a valid Spotify playlist link (open.spotify.com/playlist/…).")
             pid = match.group(1)
-        if not re.fullmatch(r"[A-Za-z0-9]+", pid):
-            raise RuntimeError("Paste a valid Spotify playlist link.")
         req = urllib.request.Request(f"https://open.spotify.com/embed/playlist/{pid}", headers={"User-Agent": "Mozilla/5.0"})
         html = urllib.request.urlopen(req, timeout=15).read().decode("utf-8", errors="ignore")
         match = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', html)
         if not match:
-            raise RuntimeError("Could not load this Spotify playlist. Check that the playlist is public and the link is correct.")
+            raise RuntimeError("Could not load this Spotify playlist. Make sure it is public and your network allows Spotify.")
         entity = json.loads(match.group(1))["props"]["pageProps"]["state"]["data"]["entity"]
         title = entity.get("name") or entity.get("title") or "Spotify Playlist"
-        cover_art = entity.get("coverArt") or {}
-        cover_sources = cover_art.get("sources") or []
+        cover_sources = (entity.get("coverArt") or {}).get("sources") or []
         cover_url = cover_sources[0].get("url") if cover_sources else None
         items = []
         for idx, t in enumerate(entity.get("trackList", [])):
@@ -1046,95 +1214,67 @@ class PocketMediaStudioApp:
             })
         return title, items
 
-    def open_selected_playlist(self, platform: str):
-        widgets = self.yt_widgets if platform == "youtube" else self.sp_widgets
-        store = self.yt_results if platform == "youtube" else self.sp_results
-        sel = widgets["tree"].selection()
-        if not sel:
+    def _preview_online_item(self, item: dict):
+        if not self._ytdlp_ready() or not self.ffplay_bin:
+            messagebox.showinfo("Preview Unavailable", "ffplay or yt-dlp is required to stream previews.")
             return
-        idx = int(sel[0].split("_")[-1])
-        item = store[idx]
-        if not item.get("is_playlist"):
-            return
-        (self.yt_query_var if platform == "youtube" else self.sp_query_var).set(item["url"])
-        self.perform_search(platform)
-
-    def preview_selected_online(self, platform: str):
-        widgets = self.yt_widgets if platform == "youtube" else self.sp_widgets
-        store = self.yt_results if platform == "youtube" else self.sp_results
-        sel = widgets["tree"].selection()
-        if not sel or not self.ytdlp_bin or not self.ffplay_bin:
-            return
-        idx = int(sel[0].split("_")[-1])
-        item = store[idx]
 
         def task():
-            if item.get("preview_url"):
-                subprocess.Popen([self.ffplay_bin, "-autoexit", item["preview_url"]], creationflags=subprocess_flags())
-                return
             target = item["url"]
             if item.get("fallback_query"):
                 _, found = self._ytdlp_dump(f"ytsearch1:{item['fallback_query']}")
                 if found:
                     target = found[0]["url"]
             proc = subprocess.run(
-                [self.ytdlp_bin, "--proxy", "", "--no-warnings", "-f", "b[ext=mp4]/18/22/b", "-g", target],
-                capture_output=True, text=True, creationflags=subprocess_flags()
+                self._ytdlp_cmd(["--proxy", "", "--no-warnings", "-f", "b[ext=mp4]/18/22/b", "-g", target]),
+                capture_output=True,
+                text=True,
+                env=subprocess_env(self.ffmpeg_bin),
+                creationflags=subprocess_flags(),
             )
             stream_url = proc.stdout.strip().splitlines()[0] if proc.stdout.strip() else None
             if stream_url:
-                subprocess.Popen([self.ffplay_bin, "-autoexit", stream_url], creationflags=subprocess_flags())
+                self.root.after(0, lambda u=stream_url: self._preview_path(u))
 
         threading.Thread(target=task, daemon=True).start()
 
-    def prompt_download_selected(self, platform: str):
-        widgets = self.yt_widgets if platform == "youtube" else self.sp_widgets
-        store = self.yt_results if platform == "youtube" else self.sp_results
-        sel = widgets["tree"].selection()
-        if not sel:
-            return
-        selected_items = [store[int(s.split("_")[-1])] for s in sel]
-
-        dlg = tk.Toplevel(self.root)
+    def _prompt_download_item(self, item: dict):
+        dlg = ctk.CTkToplevel(self.root)
         dlg.title("Download Options")
-        dlg.geometry("380x220")
+        dlg.geometry("420x280")
+        dlg.configure(fg_color=BG_WINDOW)
         dlg.transient(self.root)
-        frame = ttk.Frame(dlg, padding=16)
-        frame.pack(fill=tk.BOTH, expand=True)
+        dlg.grab_set()
+
+        frame = ctk.CTkFrame(dlg, fg_color="transparent")
+        frame.pack(fill="both", expand=True, padx=20, pady=18)
 
         p_var = tk.StringVar(value=self.preset_var.get())
         f_var = tk.StringVar(value=self.fps_var.get())
         b_var = tk.StringVar(value=self.bitrate_var.get())
 
-        ttk.Label(frame, text=f"Download {len(selected_items)} item(s)", font=("Segoe UI", 11, "bold")).pack(anchor=tk.W, pady=(0, 10))
-        row1 = ttk.Frame(frame); row1.pack(fill=tk.X, pady=4)
-        ttk.Label(row1, text="Format:", width=14).pack(side=tk.LEFT)
-        ttk.Combobox(row1, textvariable=p_var, values=PRESETS, state="readonly").pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ctk.CTkLabel(frame, text=item["title"], font=ctk.CTkFont(size=13, weight="bold"), text_color=TEXT_PRIMARY, wraplength=370).pack(anchor="w", pady=(0, 14))
 
-        row2 = ttk.Frame(frame); row2.pack(fill=tk.X, pady=4)
-        ttk.Label(row2, text="FPS:", width=14).pack(side=tk.LEFT)
-        ttk.Combobox(row2, textvariable=f_var, values=FPS_OPTIONS, state="readonly").pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        row3 = ttk.Frame(frame); row3.pack(fill=tk.X, pady=4)
-        ttk.Label(row3, text="Audio Bitrate:", width=14).pack(side=tk.LEFT)
-        ttk.Combobox(row3, textvariable=b_var, values=BITRATES, state="readonly").pack(side=tk.LEFT, fill=tk.X, expand=True)
+        grid = ctk.CTkFrame(frame, fg_color=BG_CARD, corner_radius=10)
+        grid.pack(fill="x")
+        for r, (lbl, var, vals) in enumerate([("Format", p_var, PRESETS), ("FPS", f_var, FPS_OPTIONS), ("Audio Bitrate", b_var, BITRATES)]):
+            ctk.CTkLabel(grid, text=lbl, text_color=TEXT_MUTED).grid(row=r, column=0, sticky="w", padx=12, pady=7)
+            ctk.CTkOptionMenu(grid, values=vals, variable=var, fg_color=BG_ELEVATED, button_color=ACCENT_BLUE, width=210).grid(row=r, column=1, sticky="ew", padx=12, pady=7)
+        grid.columnconfigure(1, weight=1)
 
         def confirm():
             self.preset_var.set(p_var.get())
             self.fps_var.set(f_var.get())
             self.bitrate_var.set(b_var.get())
-            for item in selected_items:
-                qid = f"q_{item['id']}"
-                if not self.queue_tree.exists(qid):
-                    self.queue_tree.insert("", tk.END, iid=qid, values=(item["title"], "Queued"))
-                    self.download_executor.submit(
-                        self._download_and_convert_item, qid, item, None, "", p_var.get(), b_var.get(), f_var.get()
-                    )
+            qid = f"q_{item['id']}"
+            self._upsert_queue_card(qid, item["title"], "Queued", 0.0)
+            self.download_executor.submit(self._download_and_convert_item, qid, item, None, "", p_var.get(), b_var.get(), f_var.get())
             dlg.destroy()
 
-        btns = ttk.Frame(frame); btns.pack(fill=tk.X, pady=(14, 0))
-        ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side=tk.RIGHT)
-        ttk.Button(btns, text="Start Download", command=confirm).pack(side=tk.RIGHT, padx=(0, 8))
+        btns = ctk.CTkFrame(frame, fg_color="transparent")
+        btns.pack(fill="x", side="bottom", pady=(14, 0))
+        ctk.CTkButton(btns, text="Cancel", command=dlg.destroy, fg_color=BG_CARD, hover_color=BG_ELEVATED, width=90).pack(side="right")
+        ctk.CTkButton(btns, text="Start Download", command=confirm, fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, width=130).pack(side="right", padx=(0, 8))
 
     def _download_and_convert_item(
         self,
@@ -1146,10 +1286,10 @@ class PocketMediaStudioApp:
         bitrate: str | None = None,
         fps: str | None = None,
     ):
-        if not self.ytdlp_bin or not self.ffmpeg_bin:
-            self.root.after(0, lambda: self.queue_tree.set(qid, "state", "Missing tools"))
+        if not self._ytdlp_ready() or not self.ffmpeg_bin:
+            self.root.after(0, lambda: self._upsert_queue_card(qid, item["title"], "Missing tools"))
             return
-        self.root.after(0, lambda: self.queue_tree.set(qid, "state", "Downloading..."))
+        self.root.after(0, lambda: self._upsert_queue_card(qid, item["title"], "Downloading…", 0.25))
         tmp_dir = Path(tempfile.mkdtemp(prefix="pms_"))
         try:
             target = item["url"]
@@ -1159,20 +1299,24 @@ class PocketMediaStudioApp:
                     raise RuntimeError("No audio match found")
                 target = found[0]["url"]
             out_tmpl = str(tmp_dir / "raw.%(ext)s")
+            dl_args = [
+                "--proxy", "", "--no-warnings",
+                "-f", "bv*[vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b",
+                "--merge-output-format", "mp4",
+                "--ffmpeg-location", str(Path(self.ffmpeg_bin).resolve().parent),
+                "-o", out_tmpl, target,
+            ]
             dl = subprocess.run(
-                [
-                    self.ytdlp_bin, "--proxy", "", "--no-warnings",
-                    "-f", "bv*[vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b",
-                    "--merge-output-format", "mp4",
-                    "-o", out_tmpl, target
-                ],
-                capture_output=True, creationflags=subprocess_flags()
+                self._ytdlp_cmd(dl_args),
+                capture_output=True,
+                env=subprocess_env(self.ffmpeg_bin),
+                creationflags=subprocess_flags(),
             )
             raw_files = list(tmp_dir.glob("raw.*"))
             if dl.returncode != 0 or not raw_files:
                 raise RuntimeError("Download failed")
 
-            self.root.after(0, lambda: self.queue_tree.set(qid, "state", "Converting..."))
+            self.root.after(0, lambda: self._upsert_queue_card(qid, item["title"], "Converting…", 0.7))
             out_dir = dest_folder or Path(self.output_dir_var.get())
             out_dir.mkdir(parents=True, exist_ok=True)
             chosen_preset = preset or self.preset_var.get()
@@ -1182,12 +1326,13 @@ class PocketMediaStudioApp:
             out_name = f"{prefix}{sanitize_filename(item['title'])}{suffix}.{ext}"
             conv = subprocess.run(
                 build_ffmpeg_args(self.ffmpeg_bin, str(raw_files[0]), str(out_dir / out_name), chosen_preset, chosen_bitrate, chosen_fps),
-                capture_output=True, creationflags=subprocess_flags()
+                capture_output=True,
+                creationflags=subprocess_flags(),
             )
             state = "Done" if conv.returncode == 0 else "Failed"
-            self.root.after(0, lambda: self.queue_tree.set(qid, "state", state))
+            self.root.after(0, lambda s=state: self._upsert_queue_card(qid, item["title"], s, 1.0 if s == "Done" else None))
         except Exception:
-            self.root.after(0, lambda: self.queue_tree.set(qid, "state", "Failed"))
+            self.root.after(0, lambda: self._upsert_queue_card(qid, item["title"], "Failed"))
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -1200,9 +1345,7 @@ class PocketMediaStudioApp:
         items = list(store)
         out_dir = Path(self.output_dir_var.get())
         out_dir.mkdir(parents=True, exist_ok=True)
-        preset = self.preset_var.get()
-        bitrate = self.bitrate_var.get()
-        fps = self.fps_var.get()
+        preset, bitrate, fps = self.preset_var.get(), self.bitrate_var.get(), self.fps_var.get()
 
         def task():
             staging = Path(tempfile.mkdtemp(prefix="pms_zip_"))
@@ -1210,7 +1353,7 @@ class PocketMediaStudioApp:
             pl_folder.mkdir(parents=True, exist_ok=True)
             for idx, item in enumerate(items):
                 qid = f"zip_{idx}_{item['id']}"
-                self.root.after(0, lambda q=qid, t=item["title"]: self.queue_tree.insert("", tk.END, iid=q, values=(t, "Queued")))
+                self.root.after(0, lambda q=qid, t=item["title"]: self._upsert_queue_card(q, t, "Queued", 0.0))
                 self._download_and_convert_item(qid, item, dest_folder=pl_folder, prefix=f"{idx + 1:02d} - ", preset=preset, bitrate=bitrate, fps=fps)
 
             zip_path = out_dir / f"{playlist_name}.zip"
@@ -1222,8 +1365,84 @@ class PocketMediaStudioApp:
 
         threading.Thread(target=task, daemon=True).start()
 
+    # MARK: - Tools Page (MP4 Repair + MP3 Name Fixer)
+
+    def _build_tools_page(self, parent: ctk.CTkFrame):
+        card = ctk.CTkFrame(parent, fg_color=BG_CARD, corner_radius=12, border_width=1, border_color=BORDER_SUBTLE)
+        card.pack(fill="x", pady=(0, 14))
+
+        ctk.CTkLabel(card, text="MP4 Repair & Remux", font=ctk.CTkFont(size=16, weight="bold"), text_color=TEXT_PRIMARY).pack(anchor="w", padx=16, pady=(14, 2))
+        ctk.CTkLabel(card, text="Repackage MKV or mislabeled videos as MP4 without losing quality.", font=ctk.CTkFont(size=12), text_color=TEXT_MUTED).pack(anchor="w", padx=16, pady=(0, 12))
+
+        self.remux_in_var = tk.StringVar()
+        self.remux_out_var = tk.StringVar()
+        self.remux_status_var = tk.StringVar(value="Select an input video and output MP4 path.")
+
+        r1 = ctk.CTkFrame(card, fg_color="transparent")
+        r1.pack(fill="x", padx=16, pady=4)
+        ctk.CTkEntry(r1, textvariable=self.remux_in_var, placeholder_text="Input video…", fg_color=BG_WINDOW).pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ctk.CTkButton(r1, text="Choose Video…", command=self._choose_remux_input, width=120, fg_color=BG_ELEVATED).pack(side="right")
+
+        r2 = ctk.CTkFrame(card, fg_color="transparent")
+        r2.pack(fill="x", padx=16, pady=4)
+        ctk.CTkEntry(r2, textvariable=self.remux_out_var, placeholder_text="Output MP4 path…", fg_color=BG_WINDOW).pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ctk.CTkButton(r2, text="Output…", command=self._choose_remux_output, width=120, fg_color=BG_ELEVATED).pack(side="right")
+
+        ctk.CTkLabel(card, textvariable=self.remux_status_var, text_color=ACCENT_BLUE, font=ctk.CTkFont(size=12)).pack(anchor="w", padx=16, pady=(8, 10))
+        ctk.CTkButton(card, text="Create MP4 · Copy Streams", command=self._run_remux, fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, width=190).pack(anchor="w", padx=16, pady=(0, 16))
+
+        # MP3 Name Fixer card
+        fixer_card = ctk.CTkFrame(parent, fg_color=BG_CARD, corner_radius=12, border_width=1, border_color=BORDER_SUBTLE)
+        fixer_card.pack(fill="x")
+        ctk.CTkLabel(fixer_card, text="MP3 Name Fixer", font=ctk.CTkFont(size=16, weight="bold"), text_color=TEXT_PRIMARY).pack(anchor="w", padx=16, pady=(14, 2))
+        ctk.CTkLabel(fixer_card, text="Scan any folder or MP3 player SD card, remove downloader tags, and preview Song - Singer renames.", font=ctk.CTkFont(size=12), text_color=TEXT_MUTED, wraplength=740, justify="left").pack(anchor="w", padx=16, pady=(0, 12))
+        ctk.CTkButton(fixer_card, text="Open MP3 Name Fixer…", command=self._launch_mp3_fixer, fg_color=ACCENT_BLUE, hover_color=ACCENT_BLUE_HOVER, width=180).pack(anchor="w", padx=16, pady=(0, 16))
+
+    def _choose_remux_input(self):
+        path = filedialog.askopenfilename(title="Choose video to remux", filetypes=[("Video files", "*.mkv *.mp4 *.mov *.avi *.webm *.m4v"), ("All files", "*.*")])
+        if path:
+            self.remux_in_var.set(path)
+            self.remux_out_var.set(str(Path(path).with_name(Path(path).stem + "_Fixed.mp4")))
+
+    def _choose_remux_output(self):
+        path = filedialog.asksaveasfilename(title="Save MP4 as", defaultextension=".mp4", filetypes=[("MP4 Video", "*.mp4")])
+        if path:
+            self.remux_out_var.set(path)
+
+    def _run_remux(self):
+        source, output = self.remux_in_var.get().strip(), self.remux_out_var.get().strip()
+        if not self.ffmpeg_bin or not Path(source).is_file() or not output:
+            messagebox.showerror("Choose Files", "Select a valid input video and output MP4 first.")
+            return
+        self.remux_status_var.set("Remuxing streams without re-encoding…")
+
+        def worker():
+            args = [self.ffmpeg_bin, "-y", "-i", source, "-map", "0:v:0", "-map", "0:a?", "-c", "copy", "-movflags", "+faststart", output]
+            res = subprocess.run(args, capture_output=True, text=True, creationflags=subprocess_flags())
+            if res.returncode == 0:
+                self.root.after(0, lambda: self.remux_status_var.set(f"MP4 saved: {output}"))
+            else:
+                self.root.after(0, lambda: (self.remux_status_var.set("Stream copy failed. Use From Computer → MP4 format."), messagebox.showerror("Remux Failed", (res.stderr or "Error")[-1200:])))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _launch_mp3_fixer(self):
+        script = resource_path("MP3-Name-Fixer") / "web_ui.py"
+        if not script.exists():
+            messagebox.showerror("Missing Tool", "MP3-Name-Fixer files are not present in this bundle.")
+            return
+        try:
+            if getattr(sys, "frozen", False):
+                subprocess.Popen([sys.executable, "--mp3-fixer"], creationflags=subprocess_flags())
+            else:
+                subprocess.Popen([sys.executable, "-u", str(script)], cwd=str(script.parent), creationflags=subprocess_flags())
+        except Exception as exc:
+            messagebox.showerror("Launch Error", str(exc))
+
 
 if __name__ == "__main__":
-    root = tk.Tk()
-    app = PocketMediaStudioApp(root)
-    root.mainloop()
+    ctk.set_appearance_mode("dark")
+    ctk.set_default_color_theme("blue")
+    app_root = ctk.CTk()
+    app = PocketMediaStudioApp(app_root)
+    app_root.mainloop()

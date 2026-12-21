@@ -87,13 +87,25 @@ final class ProcessBox: @unchecked Sendable {
 
 struct FFmpegService: Sendable {
     static func findExecutable(named name: String) -> URL? {
+        let fm = FileManager.default
+        // 1. Prefer binaries bundled inside the app bundle (zero external setup required)
+        let bundleCandidates: [URL?] = [
+            Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/\(name)"),
+            Bundle.main.resourceURL?.appendingPathComponent("bin/\(name)"),
+            Bundle.main.resourceURL?.appendingPathComponent(name),
+            Bundle.main.url(forAuxiliaryExecutable: name)
+        ]
+        for case let candidate? in bundleCandidates where fm.isExecutableFile(atPath: candidate.path) {
+            return candidate
+        }
+
+        // 2. Fallback to standard system/Homebrew locations
         let candidatePaths = [
             "/opt/homebrew/bin/\(name)",
             "/usr/local/bin/\(name)",
             "/opt/local/bin/\(name)",
             "/usr/bin/\(name)"
         ]
-        let fm = FileManager.default
         for path in candidatePaths where fm.isExecutableFile(atPath: path) {
             return URL(fileURLWithPath: path)
         }
@@ -106,6 +118,11 @@ struct FFmpegService: Sendable {
             }
         }
         return nil
+    }
+
+    static var isUsingBundledTools: Bool {
+        guard let ffmpeg = findExecutable(named: "ffmpeg") else { return false }
+        return ffmpeg.path.hasPrefix(Bundle.main.bundleURL.path)
     }
 
     static func commandArguments(

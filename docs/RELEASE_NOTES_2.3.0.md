@@ -1,0 +1,5 @@
+# PocketMedia Studio 2.3.0
+
+- **Zero External Setup (Bundled Tools):** Standalone `ffmpeg`, `ffprobe`, and `yt-dlp` are bundled inside `PocketMedia Studio.app/Contents/Helpers/` on macOS, and `ffmpeg.exe`, `ffprobe.exe`, `ffplay.exe`, `yt-dlp.exe`, and `MP3-Name-Fixer` are bundled inside the Windows `.exe` installer and portable executable. No Terminal or Homebrew commands are needed on user laptops.
+- **Modern Windows 11 UI & Installer:** Rebuilt the Windows 11 app using CustomTkinter dark glass cards matching macOS, fixed the missing `uuid` crash when queuing local files, fixed frozen EXE subprocess dispatch (`--ytdlp` / `--mp3-fixer`), and added Inno Setup + PyInstaller builds (`PocketMedia-Studio-Windows-Setup.exe` and `PocketMedia-Studio-Windows.exe`).
+- **Cleaner macOS Toolbar & Music Cleanup:** Consolidated header utility actions into a **Tools** menu, displayed **All Tools Built-In** when using bundled binaries, and updated **Music Library Cleanup** and **MP4 Repair** to use bundled `ffprobe` / `ffmpeg`.
