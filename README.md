@@ -5,7 +5,7 @@ Native **macOS** and **Windows 11** media converter and downloader built for **Y
 ## Downloads
 
 - **macOS (Apple Silicon / macOS 14+):** [Download the macOS installer (.pkg)](https://github.com/CODERX-Hacker/pocketmedia-studio/releases/latest/download/PocketMedia-Studio-macOS.pkg) — double-click to install. FFmpeg, FFprobe, and yt-dlp are bundled inside the app.
-- **Windows 11:** [Download PocketMedia-Studio-Windows11.zip](https://github.com/CODERX-Hacker/pocketmedia-studio/releases/latest/download/PocketMedia-Studio-Windows11.zip), extract it, and double-click `Install & Launch (Windows 11).bat` once (or run `build_windows.bat` to compile a standalone `.exe` locally).
+- **Windows 11 (Installer .exe):** [Download PocketMedia-Studio-Windows-Setup.exe](https://github.com/CODERX-Hacker/pocketmedia-studio/releases/latest/download/PocketMedia-Studio-Windows-Setup.exe) (or portable [PocketMedia-Studio-Windows.exe](https://github.com/CODERX-Hacker/pocketmedia-studio/releases/latest/download/PocketMedia-Studio-Windows.exe)) — includes FFmpeg, FFprobe, FFplay, yt-dlp, and MP3 Name Fixer out of the box.
 - **Website:** https://coderx-hacker.github.io/pocketmedia-studio/
 
 ## Features

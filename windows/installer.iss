@@ -17,8 +17,8 @@ PrivilegesRequired=lowest
 OutputDir=dist
 OutputBaseFilename=PocketMedia-Studio-Windows-Setup
 SetupIconFile=app_icon.ico
-Compression=lzma2/fast
-SolidCompression=yes
+Compression=zip/5
+SolidCompression=no
 WizardStyle=modern
 
 [Languages]

@@ -11,9 +11,8 @@ PocketMedia Studio is a native desktop media converter and downloader for **macO
 2. **Zero setup required:** Standalone `ffmpeg`, `ffprobe`, and `yt-dlp` are bundled directly inside `PocketMedia Studio.app/Contents/Helpers/`.
 
 ### Windows 11
-1. Download and extract `PocketMedia-Studio-Windows11.zip`.
-2. Double-click `Install & Launch (Windows 11).bat` once to configure dependencies / shortcuts and launch PocketMedia Studio.
-3. **Optional standalone `.exe`:** Run `windows\build_windows.bat` on Windows 11 to bundle FFmpeg, FFprobe, FFplay, yt-dlp, and MP3 Name Fixer into `dist\PocketMedia Studio.exe`.
+1. Run `PocketMedia-Studio-Windows-Setup.exe` (or open portable `PocketMedia-Studio-Windows.exe`) — FFmpeg, FFprobe, FFplay, yt-dlp, and MP3 Name Fixer are all built directly into the `.exe`.
+2. **Optional standalone build:** Run `windows\build_windows.bat` on Windows 11 to compile from source locally.
 
 ---
 
